@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use process_flow_application::ports::RepoResult;
 use process_flow_application::search::{
-    SearchCandidate, SearchDocument, SearchJob, SearchJobs, SearchKey, SearchSource, VectorIndex,
+    EmbeddedDocument, SearchCandidate, SearchDocument, SearchJob, SearchJobs, SearchKey, SearchSource, VectorIndex,
 };
 use process_flow_domain::WorkflowId;
 use process_flow_domain::workflow::Workflow;
@@ -133,16 +133,17 @@ impl SearchJobs for InMemoryStore {
 
 #[async_trait]
 impl VectorIndex for InMemoryStore {
-    async fn upsert(&self, document: &SearchDocument, embedding: &[f32]) -> RepoResult<()> {
-        self.projection
-            .lock()
-            .expect("memory projection lock")
-            .vectors
-            .insert(document.key.clone(), (document.clone(), embedding.to_vec()));
+    async fn upsert(&self, documents: &[EmbeddedDocument]) -> RepoResult<()> {
+        self.projection.lock().expect("memory projection lock").vectors.extend(
+            documents.iter().map(|item| (item.document.key.clone(), (item.document.clone(), item.embedding.clone()))),
+        );
         Ok(())
     }
-    async fn remove(&self, key: &SearchKey) -> RepoResult<()> {
-        self.projection.lock().expect("memory projection lock").vectors.remove(key);
+    async fn remove(&self, keys: &[SearchKey]) -> RepoResult<()> {
+        self.projection.lock().expect("memory projection lock").vectors.retain(|key, _| !keys.contains(key));
+        Ok(())
+    }
+    async fn compact(&self) -> RepoResult<()> {
         Ok(())
     }
     async fn nearest(

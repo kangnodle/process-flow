@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use process_flow_application::RepositoryError;
-use process_flow_application::ports::{RecordedEvent, RepoResult, WorkflowRepository};
+use process_flow_application::ports::{EvidenceFile, RecordedEvent, RepoResult, WorkflowOrigin, WorkflowRepository};
 use process_flow_application::search::SearchKey;
 use process_flow_domain::workflow::{Rework, Workflow, WorkflowState};
 use process_flow_domain::{ProjectId, TaskId, WorkflowId};
@@ -13,6 +13,7 @@ use crate::search_store::replace_job;
 use crate::workflow_data::{
     TaskRecordRow, decode_phase, encode_phase, event_payload, task_document_json, task_evidence_json,
 };
+use crate::workflow_files::{find_file, find_file_sizes, preserve_file};
 
 const WORKFLOW_FIELDS: &str = "id, project_id, process_id, name, phase_kind, phase_stage, phase_completed,
     rework_until, rework_reason, version";
@@ -212,6 +213,26 @@ impl WorkflowRepository for SqliteWorkflowStore {
         Ok(Some(workflow))
     }
 
+    async fn origin(&self, id: &WorkflowId) -> RepoResult<Option<WorkflowOrigin>> {
+        let row = sqlx::query_as::<_, (String, String)>("SELECT project_id, process_id FROM workflows WHERE id = ?")
+            .bind(id.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(backend)?;
+        Ok(row.map(|(project_id, process_id)| WorkflowOrigin {
+            project_id: project_id.into(),
+            process_id: process_id.into(),
+        }))
+    }
+
+    async fn file(&self, id: &WorkflowId, digest: &str) -> RepoResult<Option<EvidenceFile>> {
+        find_file(&self.pool, id, digest).await
+    }
+
+    async fn file_sizes(&self, id: &WorkflowId, digests: &[&str]) -> RepoResult<BTreeMap<String, u64>> {
+        find_file_sizes(&self.pool, id, digests).await
+    }
+
     async fn list(&self, project_id: Option<&ProjectId>) -> RepoResult<Vec<Workflow>> {
         let all = format!("SELECT {WORKFLOW_FIELDS} FROM workflows ORDER BY created_at_ms DESC, id");
         let in_project =
@@ -239,7 +260,13 @@ impl WorkflowRepository for SqliteWorkflowStore {
             .collect()
     }
 
-    async fn update(&self, workflow: &Workflow, expected_version: u64, events: &[RecordedEvent]) -> RepoResult<()> {
+    async fn update(
+        &self,
+        workflow: &Workflow,
+        expected_version: u64,
+        events: &[RecordedEvent],
+        files: &[EvidenceFile],
+    ) -> RepoResult<()> {
         let (phase, stage, completed) = encode_phase(workflow.state.phase)?;
         let (until, reason) = rework_fields(workflow.state.rework.as_ref())?;
         let updated_at = events.first().map_or(0, |event| event.occurred_at_ms);
@@ -265,6 +292,9 @@ impl WorkflowRepository for SqliteWorkflowStore {
         .map_err(backend)?;
         require_version(changed, expected_version)?;
         reconcile_records(&mut transaction, workflow).await?;
+        for file in files {
+            preserve_file(&mut transaction, &workflow.id, file).await?;
+        }
         for event in events {
             record_event(&mut transaction, &workflow.id, event).await?;
         }

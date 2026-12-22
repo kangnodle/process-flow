@@ -9,7 +9,7 @@ fn variant_metadata_is_searchable_without_exposing_file_bytes() {
         file_name: "result.txt".into(),
         media_type: None,
         size: 1,
-        base64: "YQ==".into(),
+        digest: "stored-digest".into(),
     });
     let link = Evidence::Link(LinkEvidence {
         id: "link".into(),

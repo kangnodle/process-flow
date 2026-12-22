@@ -4,9 +4,9 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use process_flow_application::error::RepositoryError;
 use process_flow_application::ports::{
-    AssignmentRepository, CredentialRepository, MembershipRepository, PreferencesRepository, ProcessGraph,
-    ProcessRepository, ProjectRepository, RecordedEvent, RepoResult, Session, SessionRepository, UserRepository,
-    WorkflowRepository,
+    AssignmentRepository, CredentialRepository, EvidenceFile, MembershipRepository, PreferencesRepository,
+    ProcessGraph, ProcessRepository, ProjectRepository, RecordedEvent, RepoResult, Session, SessionRepository,
+    UserRepository, WorkflowOrigin, WorkflowRepository,
 };
 use process_flow_application::preferences::WorkspacePreferences;
 use process_flow_domain::assignment::Assignments;
@@ -27,6 +27,7 @@ pub struct InMemoryStore {
     pub sessions: Mutex<Vec<Session>>,
     memberships: Mutex<Vec<Membership>>,
     workflows: Mutex<Vec<Workflow>>,
+    files: Mutex<BTreeMap<(WorkflowId, String), EvidenceFile>>,
     pub events: Mutex<Vec<RecordedEvent>>,
     assignments: Mutex<BTreeMap<WorkflowId, Assignments>>,
     pub assignment_changes: Mutex<Vec<(WorkflowId, u64, UserId)>>,
@@ -450,6 +451,24 @@ impl WorkflowRepository for InMemoryStore {
         .cloned())
     }
 
+    async fn origin(&self, id: &WorkflowId) -> RepoResult<Option<WorkflowOrigin>> {
+        let workflow = WorkflowRepository::find(self, id).await?;
+        Ok(workflow.map(|w| WorkflowOrigin { project_id: w.project_id, process_id: w.process_id }))
+    }
+
+    async fn file(&self, id: &WorkflowId, digest: &str) -> RepoResult<Option<EvidenceFile>> {
+        Ok(self.files.lock().expect("memory files lock").get(&(id.clone(), digest.to_owned())).cloned())
+    }
+
+    async fn file_sizes(&self, id: &WorkflowId, digests: &[&str]) -> RepoResult<BTreeMap<String, u64>> {
+        let files = self.files.lock().expect("memory files lock");
+        Ok(digests
+            .iter()
+            .filter_map(|digest| files.get(&(id.clone(), (*digest).to_owned())))
+            .map(|file| (file.digest.clone(), file.size))
+            .collect())
+    }
+
     async fn list(&self, project_id: Option<&ProjectId>) -> RepoResult<Vec<Workflow>> {
         let workflows = match self.workflows.lock() {
             Ok(value) => value,
@@ -458,7 +477,13 @@ impl WorkflowRepository for InMemoryStore {
         Ok(workflows.iter().rev().filter(|w| project_id.is_none_or(|id| &w.project_id == id)).cloned().collect())
     }
 
-    async fn update(&self, workflow: &Workflow, expected_version: u64, events: &[RecordedEvent]) -> RepoResult<()> {
+    async fn update(
+        &self,
+        workflow: &Workflow,
+        expected_version: u64,
+        events: &[RecordedEvent],
+        files: &[EvidenceFile],
+    ) -> RepoResult<()> {
         let mut workflows = match self.workflows.lock() {
             Ok(value) => value,
             Err(error) => panic!("expected lock to succeed: {error:?}"),
@@ -466,6 +491,10 @@ impl WorkflowRepository for InMemoryStore {
         match workflows.iter_mut().find(|w| w.id == workflow.id) {
             Some(stored) if stored.version == expected_version => {
                 *stored = workflow.clone();
+                self.files
+                    .lock()
+                    .expect("memory files lock")
+                    .extend(files.iter().map(|file| ((workflow.id.clone(), file.digest.clone()), file.clone())));
                 self.projection.lock().expect("memory projection lock").update(workflow, events);
                 match self.events.lock() {
                     Ok(value) => value,

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use process_flow_application::ports::EvidenceFile;
 use process_flow_application::preferences::{Locale, Theme, View, WorkspacePreferences};
 use process_flow_domain::UserId;
 use process_flow_domain::assignment::{Assignments, Authority, StageAssignment};
@@ -10,10 +11,11 @@ use process_flow_domain::user::{User, UserPatch};
 use process_flow_domain::work::{Readiness, Watch, WorkItem, WorkTarget};
 use process_flow_domain::workflow::{
     Command, Event, Evidence, FileEvidence, LinkEvidence, Phase, Progress, ReviewStatus, TaskDocument, TaskRecord,
-    Workflow, overall_progress, stage_summaries,
+    Workflow, decoded_file_size, overall_progress, stage_summaries,
 };
 use process_flow_runtime::{AccessibleProject, MemberEntry, ProjectEntry, RecordSearchHit, WorkflowWork};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -454,6 +456,7 @@ impl CommandDto {
     pub fn into_domain(self) -> process_flow_application::contexts::workflow::ValidatedCommand {
         use process_flow_application::contexts::workflow::{CommandValidation, ValidatedCommand};
         let mut validation = CommandValidation::Valid;
+        let mut files = Vec::new();
         let command = match self {
             CommandDto::CompleteTask { task_id } | CommandDto::CompleteAndNext { task_id } => {
                 Command::CompleteTask { task_id: task_id.into() }
@@ -473,8 +476,12 @@ impl CommandDto {
                     }
                 }),
                 evidence: patch.evidence.and_then(|items| {
-                    match items.into_iter().map(Evidence::try_from).collect::<Result<Vec<_>, _>>() {
-                        Ok(evidence) => Some(evidence),
+                    match items.into_iter().map(EvidenceDto::into_parts).collect::<Result<Vec<_>, _>>() {
+                        Ok(parts) => {
+                            let (evidence, uploads): (Vec<_>, Vec<_>) = parts.into_iter().unzip();
+                            files.extend(uploads.into_iter().flatten());
+                            Some(evidence)
+                        }
                         Err(error) => {
                             if matches!(validation, CommandValidation::Valid) {
                                 validation = CommandValidation::InvalidRecord(error);
@@ -485,7 +492,7 @@ impl CommandDto {
                 }),
             },
         };
-        ValidatedCommand { command, validation }
+        ValidatedCommand { command, validation, files }
     }
 }
 
@@ -895,8 +902,39 @@ pub struct EvidenceDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+    #[serde(skip_serializing)]
     pub base64: Option<String>,
 }
+
+fn uploaded_file(base64: String) -> Result<EvidenceFile, process_flow_domain::RuleViolation> {
+    let size = decoded_file_size(&base64).ok_or_else(|| {
+        process_flow_domain::RuleViolation::InvalidRecord("file must be canonical base64 and at most 2 MiB".into())
+    })?;
+    Ok(EvidenceFile { digest: format!("{:x}", Sha256::digest(base64.as_bytes())), size, base64 })
+}
+
+impl EvidenceDto {
+    fn into_parts(mut self) -> Result<(Evidence, Option<EvidenceFile>), process_flow_domain::RuleViolation> {
+        let upload = match self.base64.take() {
+            Some(base64) if self.kind == "file" => Some(uploaded_file(base64)?),
+            unexpected => {
+                self.base64 = unexpected;
+                None
+            }
+        };
+        if let Some(file) = &upload {
+            if self.size != Some(file.size) {
+                return Err(process_flow_domain::RuleViolation::InvalidRecord(
+                    "file size does not match decoded bytes".into(),
+                ));
+            }
+            self.digest = Some(file.digest.clone());
+        }
+        Ok((self.try_into()?, upload))
+    }
+}
+
 impl TryFrom<EvidenceDto> for Evidence {
     type Error = process_flow_domain::RuleViolation;
 
@@ -907,6 +945,7 @@ impl TryFrom<EvidenceDto> for Evidence {
                 if value.file_name.is_none()
                     && value.media_type.is_none()
                     && value.size.is_none()
+                    && value.digest.is_none()
                     && value.base64.is_none() =>
             {
                 Ok(Self::Link(LinkEvidence {
@@ -925,7 +964,7 @@ impl TryFrom<EvidenceDto> for Evidence {
                 file_name: value.file_name.ok_or_else(|| invalid("file evidence needs a safe filename and no URL"))?,
                 media_type: value.media_type,
                 size: value.size.ok_or_else(|| invalid("file size does not match decoded bytes"))?,
-                base64: value.base64.ok_or_else(|| invalid("file must be canonical base64 and at most 2 MiB"))?,
+                digest: value.digest.ok_or_else(|| invalid("file evidence needs content or a stored digest"))?,
             })),
             "link" => Err(invalid("link evidence requires a safe HTTP(S) URL and no file data")),
             "file" => Err(invalid("file evidence needs a safe filename and no URL")),
@@ -933,6 +972,20 @@ impl TryFrom<EvidenceDto> for Evidence {
         }
     }
 }
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceFileDto {
+    pub digest: String,
+    pub size: u64,
+    pub base64: String,
+}
+
+impl From<EvidenceFile> for EvidenceFileDto {
+    fn from(file: EvidenceFile) -> Self {
+        Self { digest: file.digest, size: file.size, base64: file.base64 }
+    }
+}
+
 impl From<&Evidence> for EvidenceDto {
     fn from(value: &Evidence) -> Self {
         match value {
@@ -945,6 +998,7 @@ impl From<&Evidence> for EvidenceDto {
                 file_name: None,
                 media_type: None,
                 size: None,
+                digest: None,
                 base64: None,
             },
             Evidence::File(item) => Self {
@@ -956,7 +1010,8 @@ impl From<&Evidence> for EvidenceDto {
                 file_name: Some(item.file_name.clone()),
                 media_type: item.media_type.clone(),
                 size: Some(item.size),
-                base64: Some(item.base64.clone()),
+                digest: Some(item.digest.clone()),
+                base64: None,
             },
         }
     }
@@ -987,7 +1042,7 @@ mod document_contract_tests {
             assert_eq!(serde_json::to_value(TaskDocumentDto::from(&document)).unwrap(), source);
         }
         for media in [None, Some(""), Some("text/plain")] {
-            let mut file = json!({"id":"file","kind":"file","title":"Proof","description":"Evidence","fileName":"proof.txt","size":1,"base64":"YQ=="});
+            let mut file = json!({"id":"file","kind":"file","title":"Proof","description":"Evidence","fileName":"proof.txt","size":1,"digest":"stored"});
             if let Some(media) = media {
                 file["mediaType"] = json!(media);
             }

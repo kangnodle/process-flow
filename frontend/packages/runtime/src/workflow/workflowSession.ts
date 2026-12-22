@@ -116,6 +116,12 @@ export class WorkflowSession {
     while (this.executing) await this.executing;
   };
 
+  readFile = async (digest: string): Promise<string> => {
+    const saved = loadedSynchronization(this.model)?.saved;
+    if (!saved || !this.repository.readFile) throw new RequestError('notFound', 'The file is not available.');
+    return this.repository.readFile(saved.id, digest);
+  };
+
   savePreferences = (patch: WorkspacePreferences): Promise<void> => this.preferences.save(patch);
   retryPreferences = (): Promise<void> => this.preferences.retry();
 

@@ -4,14 +4,13 @@ use std::sync::Arc;
 use process_flow_domain::assignment::Assignments;
 use process_flow_domain::membership::{Permission, Role};
 use process_flow_domain::user::Actor;
-use process_flow_domain::workflow::Workflow;
 use process_flow_domain::{ProjectId, UserId, WorkflowId};
 
 use crate::access::ProjectAccess;
 use process_flow_application::error::{AppResult, ApplicationError, RepositoryError};
 use process_flow_application::ports::{
     AssignmentRepository, Clock, MembershipRepository, ProcessRepository, ProjectRepository, UserRepository,
-    WorkflowRepository,
+    WorkflowOrigin, WorkflowRepository,
 };
 
 #[derive(Clone)]
@@ -60,7 +59,7 @@ impl AssignmentService {
         proposed: Assignments,
         expected_version: Option<u64>,
     ) -> AppResult<Assignments> {
-        let workflow = self.open(actor, workflow_id, Permission::ManageAssignments).await?;
+        let origin = self.open(actor, workflow_id, Permission::ManageAssignments).await?;
         let current = self.deps.assignments.find(workflow_id).await?;
         if let Some(expected) = expected_version.filter(|v| *v != current.version) {
             return Err(ApplicationError::VersionConflict { expected });
@@ -68,14 +67,14 @@ impl AssignmentService {
         let process = self
             .deps
             .processes
-            .find(&workflow.process_id)
+            .find(&origin.process_id)
             .await?
-            .ok_or_else(|| ApplicationError::NotFound { entity: "공정", id: workflow.process_id.to_string() })?;
+            .ok_or_else(|| ApplicationError::NotFound { entity: "공정", id: origin.process_id.to_string() })?;
         let next = Assignments { version: current.version, ..proposed }.validated(&process)?;
         if next == current {
             return Ok(current);
         }
-        self.ensure_assignable(&workflow.project_id, &next).await?;
+        self.ensure_assignable(&origin.project_id, &next).await?;
 
         let next = Assignments { version: current.version + 1, ..next };
         let now = self.deps.clock.now_ms();
@@ -118,14 +117,14 @@ impl AssignmentService {
         Ok(())
     }
 
-    async fn open(&self, actor: &Actor, id: &WorkflowId, permission: Permission) -> AppResult<Workflow> {
+    async fn open(&self, actor: &Actor, id: &WorkflowId, permission: Permission) -> AppResult<WorkflowOrigin> {
         let hidden = || ApplicationError::NotFound { entity: "워크플로", id: id.to_string() };
-        let workflow = self.deps.workflows.find(id).await?.ok_or_else(hidden)?;
+        let origin = self.deps.workflows.origin(id).await?.ok_or_else(hidden)?;
         self.deps
             .access
-            .require_workflow(self.deps.projects.as_ref(), actor, &workflow.project_id, permission, hidden)
+            .require_workflow(self.deps.projects.as_ref(), actor, &origin.project_id, permission, hidden)
             .await?;
-        Ok(workflow)
+        Ok(origin)
     }
 }
 

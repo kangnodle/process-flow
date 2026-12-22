@@ -6,9 +6,9 @@ use process_flow_adapter_sqlite::{
 };
 use process_flow_application::RepositoryError;
 use process_flow_application::ports::{
-    AssignmentRepository, CredentialRepository, MembershipRepository, PreferencesRepository, ProcessGraph,
-    ProcessRepository, ProjectRepository, RecordedEvent, Session, SessionRepository, UserRepository,
-    WorkflowRepository,
+    AssignmentRepository, CredentialRepository, EvidenceFile, MembershipRepository, PreferencesRepository,
+    ProcessGraph, ProcessRepository, ProjectRepository, RecordedEvent, Session, SessionRepository, UserRepository,
+    WorkflowOrigin, WorkflowRepository,
 };
 use process_flow_application::preferences::{Locale, Theme, WorkspacePreferences};
 use process_flow_application::search::{SearchDocument, SearchJobs, SearchKey, SearchSource};
@@ -231,13 +231,13 @@ async fn workflow_version_records_audit_and_outbox_roll_back_together() {
     let (second, second_event) = change(&initial, "z", note("winner two"));
     let mut invalid_event = first_event.clone();
     invalid_event.actor = "missing".into();
-    assert!(workflows.update(&first, 0, &[first_event.clone(), invalid_event]).await.is_err());
+    assert!(workflows.update(&first, 0, &[first_event.clone(), invalid_event], &[]).await.is_err());
     assert_eq!(workflows.find(&initial.id).await.unwrap(), Some(initial.clone()));
     assert!(search.pending(0, 10).await.unwrap().is_empty());
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM workflow_events").fetch_one(&pool).await.unwrap(), 0);
     let (left, right) = tokio::join!(
-        workflows.update(&first, 0, std::slice::from_ref(&first_event)),
-        workflows.update(&second, 0, std::slice::from_ref(&second_event)),
+        workflows.update(&first, 0, std::slice::from_ref(&first_event), &[]),
+        workflows.update(&second, 0, std::slice::from_ref(&second_event), &[]),
     );
     let winner = match (left, right) {
         (Ok(()), Err(RepositoryError::VersionConflict { expected: 0 })) => first,
@@ -277,11 +277,12 @@ async fn documents_evidence_and_due_jobs_survive_restart() {
             file_name: "drawing.txt".into(),
             media_type: Some("text/plain".into()),
             size: 3,
-            base64: "YWJj".into(),
+            digest: "abc-digest".into(),
         })]),
     };
     let (changed, event) = change(&initial, "z", record);
-    workflows.update(&changed, 0, &[event]).await.unwrap();
+    let file = EvidenceFile { digest: "abc-digest".into(), size: 3, base64: "YWJj".into() };
+    workflows.update(&changed, 0, &[event], std::slice::from_ref(&file)).await.unwrap();
     let search = SqliteSearchStore::new(pool.clone());
     let job = search.pending(0, 1).await.unwrap().pop().unwrap();
     assert_eq!(job.document.text, "검토\nhttps://example.com\ndecision\ndrawing\nevidence");
@@ -302,7 +303,12 @@ async fn documents_evidence_and_due_jobs_survive_restart() {
     .unwrap();
     assert_eq!((&event.0, &event.1, event.2.as_str(), event.3.as_str()), (&1, &50, "actor", "recordUpdated"));
     let payload: serde_json::Value = serde_json::from_str(&event.4).unwrap();
-    assert_eq!(payload["evidence"][0]["base64"], "YWJj");
+    assert_eq!(payload["evidence"][0].get("base64"), None);
+    assert_eq!(payload["evidence"][0]["digest"], "abc-digest");
+    assert_eq!(workflows.file(&initial.id, "abc-digest").await.unwrap(), Some(file));
+    assert_eq!(workflows.file(&"other".into(), "abc-digest").await.unwrap(), None);
+    let sizes = workflows.file_sizes(&initial.id, &["abc-digest", "missing"]).await.unwrap();
+    assert_eq!(sizes, BTreeMap::from([("abc-digest".to_owned(), 3)]));
     assert!(search.pending(499, 1).await.unwrap().is_empty());
     let retried = search.pending(500, 1).await.unwrap().pop().unwrap();
     assert_eq!(retried.id, job.id);
@@ -323,17 +329,17 @@ async fn newer_search_jobs_survive_stale_workers_and_repair_snapshots() {
     workflows.insert(&other, 0).await.unwrap();
 
     let (first, event) = change(&initial, "z", note("first"));
-    workflows.update(&first, 0, &[event]).await.unwrap();
+    workflows.update(&first, 0, &[event], &[]).await.unwrap();
     let first_job = search.pending(0, 1).await.unwrap().pop().unwrap();
     let mut state = first.state.clone();
     state.phase = Phase::Working { stage_index: 0, completed: 1 };
     let phase_only = first.with_state(state);
-    workflows.update(&phase_only, 1, &[]).await.unwrap();
+    workflows.update(&phase_only, 1, &[], &[]).await.unwrap();
     assert_eq!(search.current(&first_job.document.key).await.unwrap(), Some(first_job.document.clone()));
     assert_eq!(search.pending(0, 1).await.unwrap().as_slice(), std::slice::from_ref(&first_job));
 
     let (second, event) = change(&phase_only, "z", note("second"));
-    workflows.update(&second, 2, &[event]).await.unwrap();
+    workflows.update(&second, 2, &[event], &[]).await.unwrap();
     let second_job = search.pending(0, 1).await.unwrap().pop().unwrap();
     assert!(second_job.document.revision > first_job.document.revision);
     assert_ne!(second_job.id, first_job.id);
@@ -344,7 +350,7 @@ async fn newer_search_jobs_survive_stale_workers_and_repair_snapshots() {
     assert_eq!(search.pending(0, 1).await.unwrap().as_slice(), std::slice::from_ref(&second_job));
 
     let (other_changed, event) = change(&other, "a", note("another"));
-    workflows.update(&other_changed, 0, &[event]).await.unwrap();
+    workflows.update(&other_changed, 0, &[event], &[]).await.unwrap();
     let first_page = search.page(None, 1).await.unwrap();
     let second_page = search.page(Some(&first_page[0].key), 1).await.unwrap();
     assert_eq!(first_page[0].key, search_key("w", "z"));
@@ -377,16 +383,16 @@ async fn empty_search_text_and_project_cascades_leave_durable_deletion_jobs() {
     let initial = workflow("w");
     workflows.insert(&initial, 0).await.unwrap();
     let (first, event) = change(&initial, "z", note("erase this"));
-    workflows.update(&first, 0, &[event]).await.unwrap();
+    workflows.update(&first, 0, &[event], &[]).await.unwrap();
     let first_job = search.pending(0, 1).await.unwrap().pop().unwrap();
     let (cleared, event) = change(&first, "z", TaskRecord::default());
-    workflows.update(&cleared, 1, &[event]).await.unwrap();
+    workflows.update(&cleared, 1, &[event], &[]).await.unwrap();
     let tombstone = search.pending(0, 1).await.unwrap().pop().unwrap();
     assert!(tombstone.document.text.is_empty());
     assert!(tombstone.document.revision > first_job.document.revision);
     assert!(search.current(&tombstone.document.key).await.unwrap().is_none());
     let (with_other_record, event) = change(&cleared, "a", note("delete with project"));
-    workflows.update(&with_other_record, 2, &[event]).await.unwrap();
+    workflows.update(&with_other_record, 2, &[event], &[]).await.unwrap();
     let other_job =
         search.pending(0, 10).await.unwrap().into_iter().find(|job| job.document.key.task_id.as_str() == "a").unwrap();
 
@@ -507,7 +513,7 @@ async fn project_deletion_serializes_with_workflow_writes() {
     let initial = workflow("w");
     workflows.insert(&initial, 0).await.unwrap();
     let (first, event) = change(&initial, "z", note("first"));
-    workflows.update(&first, 0, &[event]).await.unwrap();
+    workflows.update(&first, 0, &[event], &[]).await.unwrap();
     let work_in_progress = search.pending(0, 1).await.unwrap().pop().unwrap();
     let mut archived = project("project");
     archived.archived = true;
@@ -516,7 +522,7 @@ async fn project_deletion_serializes_with_workflow_writes() {
     let (second, event) = change(&first, "z", note("second"));
     let (deletion, update) = tokio::join!(
         projects.delete_archived(&archived.id, 1),
-        workflows.update(&second, 1, std::slice::from_ref(&event)),
+        workflows.update(&second, 1, std::slice::from_ref(&event), &[]),
     );
     deletion.unwrap();
     assert!(matches!(update, Ok(()) | Err(RepositoryError::VersionConflict { expected: 1 })));
@@ -547,14 +553,14 @@ async fn search_revision_changes_only_when_the_document_text_changes() {
     };
     let record = TaskRecord { document: Some(document.clone()), ..TaskRecord::default() };
     let (first, event) = change(&initial, "z", record);
-    workflows.update(&first, 0, &[event]).await.unwrap();
+    workflows.update(&first, 0, &[event], &[]).await.unwrap();
     let first_job = search.pending(0, 1).await.unwrap().pop().unwrap();
     search.acknowledge(&first_job).await.unwrap();
 
     document.review_status = process_flow_domain::workflow::ReviewStatus::Passed;
     let record = TaskRecord { document: Some(document), ..TaskRecord::default() };
     let (second, event) = change(&first, "z", record);
-    workflows.update(&second, 1, &[event]).await.unwrap();
+    workflows.update(&second, 1, &[event], &[]).await.unwrap();
     assert_eq!(search.current(&first_job.document.key).await.unwrap(), Some(first_job.document));
     assert!(search.pending(0, 10).await.unwrap().is_empty());
     assert_eq!(workflows.find(&initial.id).await.unwrap(), Some(second));
@@ -651,4 +657,108 @@ async fn in_memory_pool_does_not_retire_its_only_connection() {
         assert!(!pool.options().get_test_before_acquire());
         pool.close().await;
     }
+}
+
+fn attachments(note: &str, digests: &[&str]) -> TaskRecord {
+    let files = digests.iter().enumerate().map(|(index, digest)| {
+        Evidence::File(FileEvidence {
+            id: format!("file-{index}"),
+            title: "File".into(),
+            description: String::new(),
+            file_name: "file.txt".into(),
+            media_type: None,
+            size: 3,
+            digest: (*digest).into(),
+        })
+    });
+    TaskRecord { note: note.into(), evidence: Some(files.collect()), ..TaskRecord::default() }
+}
+
+fn stored_file(digest: &str) -> EvidenceFile {
+    EvidenceFile { digest: digest.into(), size: 3, base64: format!("content of {digest}") }
+}
+
+#[tokio::test]
+async fn files_are_stored_once_kept_after_removal_and_deleted_with_the_project() {
+    let db = Database::new();
+    let pool = db.open().await;
+    seed(&pool).await;
+    let workflows = SqliteWorkflowStore::new(pool.clone());
+    let mut current = workflow("w");
+    workflows.insert(&current, 0).await.unwrap();
+    let steps = [
+        (attachments("first", &["a", "a"]), vec![stored_file("a"), stored_file("a")]),
+        (attachments("second", &["a"]), vec![]),
+        (attachments("third", &["b"]), vec![stored_file("b")]),
+        (attachments("fourth", &[]), vec![]),
+    ];
+    for (record, files) in steps {
+        let (next, event) = change(&current, "z", record);
+        workflows.update(&next, current.version, &[event], &files).await.unwrap();
+        current = next;
+    }
+
+    let stored = "SELECT digest FROM workflow_files ORDER BY digest";
+    assert_eq!(sqlx::query_scalar::<_, String>(stored).fetch_all(&pool).await.unwrap(), ["a", "b"]);
+    let snapshots = sqlx::query_as::<_, (i64, String)>(
+        "SELECT e.version, f.digest FROM workflow_events e, json_each(e.payload, '$.evidence') item
+         JOIN workflow_files f ON f.workflow_id = e.workflow_id AND f.digest = item.value ->> '$.digest'
+         ORDER BY e.version, item.key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let expected = [(1, "a"), (1, "a"), (2, "a"), (3, "b")];
+    assert_eq!(snapshots, expected.map(|(version, digest)| (version, digest.to_owned())));
+
+    let projects = SqliteProjectStore::new(pool.clone());
+    let archived = Project { archived: true, version: 1, ..project("project") };
+    projects.update(&archived, 0, 1).await.unwrap();
+    projects.delete_archived(&archived.id, 1).await.unwrap();
+    assert!(sqlx::query_scalar::<_, String>(stored).fetch_all(&pool).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn files_embedded_in_older_records_are_extracted_when_opening_the_database() {
+    let db = Database::new();
+    let pool = db.open().await;
+    seed(&pool).await;
+    let workflows = SqliteWorkflowStore::new(pool.clone());
+    let initial = workflow("w");
+    workflows.insert(&initial, 0).await.unwrap();
+    let (changed, event) = change(&initial, "z", attachments("note", &["unused"]));
+    workflows.update(&changed, 0, &[event], &[]).await.unwrap();
+    let older = r#"[{"id":"link","kind":"link","title":"Link","description":"","url":"https://example.com"},{"id":"file","kind":"file","title":"File","description":"","file_name":"file.txt","size":3,"base64":"YWJj"}]"#;
+    sqlx::query("UPDATE task_records SET evidence = ?").bind(older).execute(&pool).await.unwrap();
+    pool.close().await;
+
+    for _ in 0..2 {
+        let pool = db.open().await;
+        let workflows = SqliteWorkflowStore::new(pool.clone());
+        let found = workflows.find(&initial.id).await.unwrap().unwrap();
+        let evidence = found.state.records[&"z".into()].evidence.clone().unwrap();
+        assert_eq!(evidence.len(), 2);
+        let Evidence::File(file) = &evidence[1] else { panic!("expected file evidence") };
+        let content = workflows.file(&initial.id, &file.digest).await.unwrap().unwrap();
+        assert_eq!((file.size, content.size, content.base64.as_str()), (3, 3, "YWJj"));
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
+async fn workflow_origin_is_found_without_reading_task_records() {
+    let db = Database::new();
+    let pool = db.open().await;
+    seed(&pool).await;
+    let workflows = SqliteWorkflowStore::new(pool.clone());
+    let initial = workflow("w");
+    workflows.insert(&initial, 0).await.unwrap();
+    let (changed, event) = change(&initial, "z", attachments("note", &["a"]));
+    workflows.update(&changed, 0, &[event], &[]).await.unwrap();
+    sqlx::query("UPDATE task_records SET evidence = '[{}]'").execute(&pool).await.unwrap();
+
+    assert!(matches!(workflows.find(&initial.id).await, Err(RepositoryError::Corrupted(_))));
+    let expected = WorkflowOrigin { project_id: "project".into(), process_id: "process".into() };
+    assert_eq!(workflows.origin(&initial.id).await.unwrap(), Some(expected));
+    assert_eq!(workflows.origin(&"missing".into()).await.unwrap(), None);
 }

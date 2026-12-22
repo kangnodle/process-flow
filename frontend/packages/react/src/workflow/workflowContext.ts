@@ -40,6 +40,7 @@ export interface WorkflowContextValue {
   readonly preferencesLoadError?: string;
   readonly retryPreferenceLoad?: () => Promise<void>;
   readonly workspace?: WorkspaceIdentity;
+  readonly readFile?: (digest: string) => Promise<string>;
   readonly flush?: () => Promise<boolean>;
   readonly permissions?: readonly Permission[];
   readonly assignments?: Assignments;

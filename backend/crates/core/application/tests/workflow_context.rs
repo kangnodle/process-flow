@@ -22,6 +22,7 @@ fn malformed_record_errors_follow_version_authority_and_task_rules_even_for_unch
     let invalid = |task: &str| ValidatedCommand {
         command: Command::UpdateRecord { task_id: task.into(), link: None, note: None, document: None, evidence: None },
         validation: CommandValidation::InvalidRecord(RuleViolation::InvalidRecord("bad status".into())),
+        files: Vec::new(),
     };
     assert!(matches!(context.plan(&invalid("goals"), Some(1)), Err(ApplicationError::VersionConflict { expected: 1 })));
     context.access_role = Role::Viewer;

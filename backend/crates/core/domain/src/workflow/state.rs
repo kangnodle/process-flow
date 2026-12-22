@@ -65,7 +65,7 @@ pub struct FileEvidence {
     pub file_name: String,
     pub media_type: Option<String>,
     pub size: u64,
-    pub base64: String,
+    pub digest: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

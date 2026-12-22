@@ -95,6 +95,7 @@ function PersistentWorkflowProvider({
     (action: WorkflowAction) => blockOf(process, { readOnly, authority, assignments }, action),
     [process, readOnly, authority, assignments],
   );
+  const hasReadFile = Boolean(repository.readFile);
   const hasSaveAssignments = Boolean(repository.saveAssignments);
   const value = useMemo<WorkflowContextValue>(
     () => ({
@@ -121,6 +122,7 @@ function PersistentWorkflowProvider({
       ...(snapshot.conflictedDrafts ? { conflictedDrafts: snapshot.conflictedDrafts } : {}),
       ...(snapshot.preferences ? { remotePreferences: snapshot.preferences } : {}),
       ...(snapshot.workspace ? { workspace: snapshot.workspace } : {}),
+      ...(hasReadFile ? { readFile: session.readFile } : {}),
       flush,
       savePreferences: session.savePreferences,
       ...(snapshot.preferenceError ? { preferenceError: snapshot.preferenceError } : {}),
@@ -136,6 +138,7 @@ function PersistentWorkflowProvider({
       pending,
       confirmOverride,
       cancelOverride,
+      hasReadFile,
       hasSaveAssignments,
       session,
       flush,

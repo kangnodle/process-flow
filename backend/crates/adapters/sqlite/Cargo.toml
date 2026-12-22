@@ -12,6 +12,7 @@ process-flow-application.workspace = true
 process-flow-domain.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 sqlx = { version = "0.8.6", default-features = false, features = ["macros", "migrate", "runtime-tokio", "sqlite"] }
 tokio = { workspace = true, features = ["fs"] }
 url = "2"

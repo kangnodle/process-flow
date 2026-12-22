@@ -66,7 +66,7 @@ async fn seed_documents(services: &InMemoryServices, id: &process_flow_domain::W
             },
         );
     }
-    match WorkflowRepository::update(services.store.as_ref(), &workflow, workflow.version, &[]).await {
+    match WorkflowRepository::update(services.store.as_ref(), &workflow, workflow.version, &[], &[]).await {
         Ok(value) => value,
         Err(error) => panic!("expected WorkflowRepository::update to succeed: {error:?}"),
     };

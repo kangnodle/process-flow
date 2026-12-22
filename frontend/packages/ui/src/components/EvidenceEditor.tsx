@@ -11,7 +11,7 @@ import {
   makeStyles,
   tokens,
 } from '@fluentui/react-components';
-import type { Evidence } from '@process-flow/domain';
+import type { Evidence, FileEvidence } from '@process-flow/domain';
 import { useEvidenceFiles, useWorkflow } from '@process-flow/react';
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/useI18n';
@@ -47,7 +47,7 @@ export function EvidenceEditor({
   const { locale } = useI18n();
   const m = DOCUMENT_MESSAGES[locale];
   const files = useEvidenceFiles();
-  const { state } = useWorkflow();
+  const { state, readFile } = useWorkflow();
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [url, setUrl] = useState('');
@@ -143,6 +143,21 @@ export function EvidenceEditor({
       }
     }
   };
+  const canDownload = (item: FileEvidence) => files !== undefined && (item.base64 !== undefined || !!readFile);
+  const download = async (item: FileEvidence) => {
+    setError('');
+    try {
+      const base64 = item.base64 ?? (await readFile?.(item.digest));
+      if (base64 === undefined) throw new Error('The file is not available.');
+      files?.download({
+        fileName: item.fileName,
+        mediaType: item.mediaType ?? 'application/octet-stream',
+        base64,
+      });
+    } catch {
+      if (mounted.current) setError(m.downloadError);
+    }
+  };
   return (
     <section className={styles.root} aria-label={m.evidence}>
       <Subtitle2 as="h3">{m.evidence}</Subtitle2>
@@ -186,17 +201,7 @@ export function EvidenceEditor({
               </Link>
             )}
             {item.kind === 'file' && (
-              <Button
-                disabled={!files || item.base64 === undefined || !item.fileName}
-                onClick={() => {
-                  if (files && item.base64 !== undefined && item.fileName)
-                    files.download({
-                      fileName: item.fileName,
-                      mediaType: item.mediaType ?? 'application/octet-stream',
-                      base64: item.base64,
-                    });
-                }}
-              >
+              <Button disabled={!canDownload(item)} onClick={() => void download(item)}>
                 {item.fileName} · {m.download}
               </Button>
             )}

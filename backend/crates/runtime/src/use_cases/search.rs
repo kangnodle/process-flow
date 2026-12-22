@@ -98,8 +98,8 @@ impl SearchService {
     async fn scope(&self, actor: &Actor, workflow_id: Option<&WorkflowId>) -> AppResult<Option<Vec<WorkflowId>>> {
         if let Some(id) = workflow_id {
             let missing = || ApplicationError::NotFound { entity: "워크플로", id: id.to_string() };
-            let workflow = self.workflows.find(id).await?.ok_or_else(missing)?;
-            self.access.require(actor, &workflow.project_id, Permission::ViewProject, missing).await?;
+            let origin = self.workflows.origin(id).await?.ok_or_else(missing)?;
+            self.access.require(actor, &origin.project_id, Permission::ViewProject, missing).await?;
             return Ok(Some(vec![id.clone()]));
         }
         match self.access.visible(actor).await? {

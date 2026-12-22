@@ -198,6 +198,17 @@ it('권한이 없어 거절된 명령(403)은 종류를 붙여 알린다', async
   });
 });
 
+it('reads stored file content by digest and rejects malformed responses', async () => {
+  const request = vi
+    .fn<typeof fetch>()
+    .mockImplementationOnce(respond({ digest: 'abc', size: 2, base64: 'aGk=' }))
+    .mockImplementationOnce(respond({ digest: 'abc' }));
+  const repository = createWorkflowRepository({ load: () => 'saved', save: vi.fn() }, request);
+  await expect(repository.readFile?.('saved', 'abc')).resolves.toBe('aGk=');
+  expect(request).toHaveBeenCalledWith('/api/v1/workflows/saved/files/abc', {});
+  await expect(repository.readFile?.('saved', 'abc')).rejects.toMatchObject({ kind: 'unknown' });
+});
+
 it('preserves document and evidence on the wire and reports version conflicts', async () => {
   const patch = {
     document: { version: 1 as const, answers: { problem: 'Untracked requests' }, reviewStatus: 'pending' as const },
@@ -214,12 +225,13 @@ it('preserves document and evidence on the wire and reports version conflicts', 
       },
     ],
   };
+  const stored = { ...patch, evidence: [{ ...patch.evidence[0]!, base64: undefined, digest: 'abc' }] };
   const request = vi
     .fn<typeof fetch>()
-    .mockImplementationOnce(respond({ workflow: { ...dto, records: { goals: { link: '', note: '', ...patch } } } }));
+    .mockImplementationOnce(respond({ workflow: { ...dto, records: { goals: { link: '', note: '', ...stored } } } }));
   const repository = createWorkflowRepository({ load: () => 'saved', save: vi.fn() }, request);
   const saved = await repository.execute('saved', 2, { type: 'updateRecord', taskId: 'goals', patch });
-  expect(saved.state.records.goals).toEqual({ link: '', note: '', ...patch });
+  expect(saved.state.records.goals).toEqual({ link: '', note: '', ...stored });
   expect(JSON.parse(request.mock.calls[0]![1]!.body as string)).toEqual({
     expectedVersion: 2,
     command: { type: 'updateRecord', taskId: 'goals', patch },

@@ -16,4 +16,4 @@ pub use process::{ProcessGraph, ProcessRepository};
 pub use project::{MembershipRepository, ProjectRepository};
 pub use services::{Clock, Embedder, IdGenerator};
 pub use user::{CredentialRepository, UserRepository};
-pub use workflow::{AssignmentRepository, RecordedEvent, WorkflowRepository};
+pub use workflow::{AssignmentRepository, EvidenceFile, RecordedEvent, WorkflowOrigin, WorkflowRepository};

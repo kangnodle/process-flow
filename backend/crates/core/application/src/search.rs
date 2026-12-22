@@ -16,6 +16,12 @@ pub struct SearchDocument {
     pub text: String,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmbeddedDocument {
+    pub document: SearchDocument,
+    pub embedding: Vec<f32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchJob {
     pub id: u64,
@@ -45,8 +51,9 @@ pub trait SearchJobs: Send + Sync {
 
 #[async_trait]
 pub trait VectorIndex: Send + Sync {
-    async fn upsert(&self, document: &SearchDocument, embedding: &[f32]) -> RepoResult<()>;
-    async fn remove(&self, key: &SearchKey) -> RepoResult<()>;
+    async fn upsert(&self, documents: &[EmbeddedDocument]) -> RepoResult<()>;
+    async fn remove(&self, keys: &[SearchKey]) -> RepoResult<()>;
+    async fn compact(&self) -> RepoResult<()>;
     async fn nearest(
         &self,
         query: &[f32],

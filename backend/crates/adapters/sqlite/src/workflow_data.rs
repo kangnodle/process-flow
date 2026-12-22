@@ -87,7 +87,7 @@ struct EvidenceData {
     #[serde(skip_serializing_if = "Option::is_none")]
     size: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    base64: Option<String>,
+    digest: Option<String>,
 }
 
 impl From<&Evidence> for EvidenceData {
@@ -102,7 +102,7 @@ impl From<&Evidence> for EvidenceData {
                 file_name: None,
                 media_type: None,
                 size: None,
-                base64: None,
+                digest: None,
             },
             Evidence::File(item) => Self {
                 id: item.id.clone(),
@@ -113,7 +113,7 @@ impl From<&Evidence> for EvidenceData {
                 file_name: Some(item.file_name.clone()),
                 media_type: item.media_type.clone(),
                 size: Some(item.size),
-                base64: Some(item.base64.clone()),
+                digest: Some(item.digest.clone()),
             },
         }
     }
@@ -129,7 +129,7 @@ impl TryFrom<EvidenceData> for Evidence {
                 if value.file_name.is_none()
                     && value.media_type.is_none()
                     && value.size.is_none()
-                    && value.base64.is_none() =>
+                    && value.digest.is_none() =>
             {
                 Ok(Self::Link(LinkEvidence {
                     id: value.id,
@@ -147,7 +147,7 @@ impl TryFrom<EvidenceData> for Evidence {
                 file_name: value.file_name.ok_or_else(|| invalid("file evidence needs a safe filename and no URL"))?,
                 media_type: value.media_type,
                 size: value.size.ok_or_else(|| invalid("file size does not match decoded bytes"))?,
-                base64: value.base64.ok_or_else(|| invalid("file must be canonical base64 and at most 2 MiB"))?,
+                digest: value.digest.ok_or_else(|| invalid("file evidence has no content digest"))?,
             })),
             "link" => Err(invalid("link evidence requires a safe HTTP(S) URL and no file data")),
             "file" => Err(invalid("file evidence needs a safe filename and no URL")),
@@ -235,7 +235,7 @@ mod tests {
     fn stored_mixed_evidence_variants_are_corruption() {
         let row = TaskRecordRow {
             task_id: "goals".into(), link: String::new(), note: String::new(), document: None,
-            evidence: Some(r#"[{"id":"link","kind":"link","title":"Reference","description":"","url":"https://example.com","base64":"YQ=="}]"#.into()),
+            evidence: Some(r#"[{"id":"link","kind":"link","title":"Reference","description":"","url":"https://example.com","digest":"abc"}]"#.into()),
         };
         assert!(matches!(row.into_domain(), Err(RepositoryError::Corrupted(_))));
     }
@@ -250,7 +250,7 @@ mod contract_tests {
         for status in ["pending", "passed", "blocked"] {
             for media in [None, Some(""), Some("text/plain")] {
                 let document = json!({"version":1,"answers":{"answer":"value"},"review_status":status});
-                let mut file = json!({"id":"file","kind":"file","title":"File","description":"Proof","file_name":"proof.txt","size":1,"base64":"YQ=="});
+                let mut file = json!({"id":"file","kind":"file","title":"File","description":"Proof","file_name":"proof.txt","size":1,"digest":"abc"});
                 if let Some(media) = media {
                     file["media_type"] = json!(media);
                 }
@@ -269,9 +269,10 @@ mod contract_tests {
                     serde_json::from_str(&task_evidence_json(&record).unwrap().unwrap()).unwrap();
                 assert_eq!(stored_document, document);
                 assert_eq!(stored_evidence, evidence);
-                let event = event_payload(&Event::RecordUpdated { task_id, record });
-                assert_eq!(event["document"], document);
-                assert_eq!(event["evidence"], evidence);
+                let event = Event::RecordUpdated { task_id, record };
+                let payload = event_payload(&event);
+                assert_eq!(payload["document"], document);
+                assert_eq!(payload["evidence"], evidence);
             }
         }
     }

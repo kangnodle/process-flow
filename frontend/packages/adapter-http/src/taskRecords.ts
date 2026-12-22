@@ -25,13 +25,14 @@ function evidence(value: unknown): value is Evidence {
   if (value.kind === 'link')
     return (
       typeof value.url === 'string' &&
-      [value.fileName, value.mediaType, value.size, value.base64].every((field) => field === undefined)
+      [value.fileName, value.mediaType, value.size, value.digest, value.base64].every((field) => field === undefined)
     );
   return (
     value.kind === 'file' &&
     value.url === undefined &&
     typeof value.fileName === 'string' &&
-    typeof value.base64 === 'string' &&
+    typeof value.digest === 'string' &&
+    value.base64 === undefined &&
     typeof value.size === 'number' &&
     Number.isSafeInteger(value.size) &&
     value.size >= 0 &&

@@ -8,11 +8,12 @@ use async_trait::async_trait;
 use futures_util::TryStreamExt;
 use lancedb::expr::{col, lit};
 use lancedb::query::{ColumnOrdering, ExecutableQuery, QueryBase, Select};
+use lancedb::table::{CompactionOptions, Duration, OptimizeAction};
 use lancedb::{DistanceType, Table};
 use process_flow_application::{
     RepositoryError,
     ports::RepoResult,
-    search::{SearchCandidate, SearchDocument, SearchKey, VectorIndex},
+    search::{EmbeddedDocument, SearchCandidate, SearchDocument, SearchKey, VectorIndex},
 };
 use process_flow_domain::WorkflowId;
 use tokio::sync::Mutex;
@@ -20,6 +21,7 @@ use tokio::sync::Mutex;
 use rows::{DOCUMENT_COLUMNS, document_at};
 
 const TABLE_NAME: &str = "search_documents";
+const VERSION_RETENTION_MINUTES: i64 = 10;
 
 #[derive(Debug)]
 pub struct LanceConfig {
@@ -65,9 +67,11 @@ impl LanceRecordIndex {
 
 #[async_trait]
 impl VectorIndex for LanceRecordIndex {
-    async fn upsert(&self, document: &SearchDocument, embedding: &[f32]) -> RepoResult<()> {
-        let vector = vectors::normalize(embedding, self.dimension)?;
-        let batch = rows::document_batch(document, vector, self.dimension)?;
+    async fn upsert(&self, documents: &[EmbeddedDocument]) -> RepoResult<()> {
+        if documents.is_empty() {
+            return Ok(());
+        }
+        let batch = rows::document_batch(documents, self.dimension)?;
         let reader = arrow_array::RecordBatchIterator::new(vec![Ok(batch.clone())], batch.schema());
         let _guard = self.writes.lock().await;
         let mut merge = self.table.merge_insert(&["workflow_id", "task_id"]);
@@ -76,11 +80,33 @@ impl VectorIndex for LanceRecordIndex {
         Ok(())
     }
 
-    async fn remove(&self, key: &SearchKey) -> RepoResult<()> {
-        let predicate =
-            col("workflow_id").eq(lit(key.workflow_id.as_str())).and(col("task_id").eq(lit(key.task_id.as_str())));
+    async fn remove(&self, keys: &[SearchKey]) -> RepoResult<()> {
+        let matching = keys
+            .iter()
+            .map(|key| {
+                col("workflow_id").eq(lit(key.workflow_id.as_str())).and(col("task_id").eq(lit(key.task_id.as_str())))
+            })
+            .reduce(|matching, key| matching.or(key));
+        let Some(predicate) = matching else { return Ok(()) };
         let _guard = self.writes.lock().await;
         self.table.delete(&predicate).await.map_err(backend)?;
+        Ok(())
+    }
+
+    async fn compact(&self) -> RepoResult<()> {
+        let _guard = self.writes.lock().await;
+        self.table
+            .optimize(OptimizeAction::Compact { options: CompactionOptions::default(), remap_options: None })
+            .await
+            .map_err(backend)?;
+        self.table
+            .optimize(OptimizeAction::Prune {
+                older_than: Some(Duration::minutes(VERSION_RETENTION_MINUTES)),
+                delete_unverified: None,
+                error_if_tagged_old_versions: None,
+            })
+            .await
+            .map_err(backend)?;
         Ok(())
     }
 

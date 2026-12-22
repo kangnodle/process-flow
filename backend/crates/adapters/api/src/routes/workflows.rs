@@ -5,7 +5,7 @@ use process_flow_domain::user::Actor;
 use process_flow_domain::{ProcessId, ProjectId, WorkflowId};
 
 use crate::dto::{
-    AssignmentsDto, CommandRequest, CommandResponse, EventDto, ListWorkflowsQuery, PreferencesDto,
+    AssignmentsDto, CommandRequest, CommandResponse, EventDto, EvidenceFileDto, ListWorkflowsQuery, PreferencesDto,
     ReplaceAssignmentsRequest, StartWorkflowRequest, WorkflowDto, WorkflowSummaryDto,
 };
 use crate::error::ApiError;
@@ -98,6 +98,16 @@ pub async fn get(
         &open.assignments,
         &actor.user_id,
     )))
+}
+
+pub async fn get_file(
+    state: Data<ApiState>,
+    actor: ReqData<Actor>,
+    path: Path<(String, String)>,
+) -> Result<Json<EvidenceFileDto>, ApiError> {
+    let (workflow_id, digest) = path.into_inner();
+    let file = state.workflows.file(&actor, &WorkflowId::new(workflow_id), &digest).await?;
+    Ok(Json(file.into()))
 }
 
 pub async fn execute(

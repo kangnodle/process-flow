@@ -4606,6 +4606,7 @@ dependencies = [
  "process-flow-domain",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "tempfile",
  "tokio",
@@ -4632,6 +4633,7 @@ dependencies = [
  "process-flow-testing",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tracing",
 ]
 

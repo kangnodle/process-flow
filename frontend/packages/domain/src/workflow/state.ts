@@ -31,16 +31,28 @@ export interface LinkEvidence extends EvidenceDetails {
   readonly mediaType?: never;
   readonly size?: never;
   readonly base64?: never;
+  readonly digest?: never;
 }
 
-export interface FileEvidence extends EvidenceDetails {
+interface FileDetails extends EvidenceDetails {
   readonly kind: 'file';
   readonly url?: never;
   readonly fileName: string;
   readonly mediaType?: string;
   readonly size: number;
-  readonly base64: string;
 }
+
+export interface AttachedFileEvidence extends FileDetails {
+  readonly base64: string;
+  readonly digest?: never;
+}
+
+export interface StoredFileEvidence extends FileDetails {
+  readonly digest: string;
+  readonly base64?: never;
+}
+
+export type FileEvidence = AttachedFileEvidence | StoredFileEvidence;
 
 export type Evidence = LinkEvidence | FileEvidence;
 

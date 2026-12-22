@@ -213,6 +213,13 @@ export function createWorkflowRepository(
       })) as { workflow: WorkflowDto };
       return decode(response.workflow);
     },
+    async readFile(workflowId, digest) {
+      const file = (await json(`/workflows/${encodeURIComponent(workflowId)}/files/${encodeURIComponent(digest)}`)) as {
+        base64?: unknown;
+      } | null;
+      if (typeof file?.base64 !== 'string') throw new RequestError('unknown', 'Invalid file response');
+      return file.base64;
+    },
     switchTo(workflowId) {
       synchronizeSession();
       generation += 1;

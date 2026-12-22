@@ -5,29 +5,32 @@ use arrow_array::{Array, BooleanArray, FixedSizeListArray, Float32Array, RecordB
 use process_flow_application::{
     RepositoryError,
     ports::RepoResult,
-    search::{SearchDocument, SearchKey},
+    search::{EmbeddedDocument, SearchDocument, SearchKey},
 };
 
 use crate::{backend, schema::document_schema, vectors};
 
 pub(crate) const DOCUMENT_COLUMNS: [&str; 4] = ["workflow_id", "task_id", "revision", "text"];
 
-pub(crate) fn document_batch(document: &SearchDocument, vector: Vec<f32>, dimension: usize) -> RepoResult<RecordBatch> {
-    let searchable = !vectors::is_zero(&vector);
+pub(crate) fn document_batch(documents: &[EmbeddedDocument], dimension: usize) -> RepoResult<RecordBatch> {
     let schema = document_schema(dimension)?;
-    let vector = FixedSizeListArray::from_iter_primitive::<Float32Type, _, _>(
-        [Some(vector.into_iter().map(Some).collect::<Vec<_>>())],
+    let vectors =
+        documents.iter().map(|item| vectors::normalize(&item.embedding, dimension)).collect::<RepoResult<Vec<_>>>()?;
+    let searchable: BooleanArray = vectors.iter().map(|vector| Some(!vectors::is_zero(vector))).collect();
+    let vectors = FixedSizeListArray::from_iter_primitive::<Float32Type, _, _>(
+        vectors.into_iter().map(|vector| Some(vector.into_iter().map(Some))),
         dimension as i32,
     );
+    let rows = || documents.iter().map(|item| &item.document);
     RecordBatch::try_new(
         schema,
         vec![
-            Arc::new(StringArray::from(vec![document.key.workflow_id.as_str()])),
-            Arc::new(StringArray::from(vec![document.key.task_id.as_str()])),
-            Arc::new(UInt64Array::from(vec![document.revision])),
-            Arc::new(StringArray::from(vec![document.text.as_str()])),
-            Arc::new(vector),
-            Arc::new(BooleanArray::from(vec![searchable])),
+            Arc::new(StringArray::from_iter_values(rows().map(|row| row.key.workflow_id.as_str()))),
+            Arc::new(StringArray::from_iter_values(rows().map(|row| row.key.task_id.as_str()))),
+            Arc::new(UInt64Array::from_iter_values(rows().map(|row| row.revision))),
+            Arc::new(StringArray::from_iter_values(rows().map(|row| row.text.as_str()))),
+            Arc::new(vectors),
+            Arc::new(searchable),
         ],
     )
     .map_err(backend)

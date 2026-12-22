@@ -1468,7 +1468,26 @@ async fn documents_and_file_evidence_enforce_server_gates_access_and_conflicts()
         StatusCode::FORBIDDEN
     );
     let saved: Value = test::call_and_read_body_json(&app, post(evidence_only, 0, admin_cookie())).await;
+    let content = evidence["base64"].clone();
+    let digest = saved["workflow"]["records"]["goals"]["evidence"][0]["digest"].clone();
+    let mut evidence = evidence;
+    evidence.as_object_mut().unwrap().remove("base64");
+    evidence["digest"] = digest.clone();
     assert_eq!(saved["workflow"]["records"]["goals"]["evidence"][0], evidence);
+    assert_eq!(saved["events"][0]["record"]["evidence"][0], evidence);
+    let file_uri = format!("{uri}/files/{}", digest.as_str().unwrap());
+    let download = |uri: &str, cookie: Cookie<'static>| test::TestRequest::get().uri(uri).cookie(cookie).to_request();
+    let file: Value = test::call_and_read_body_json(&app, download(&file_uri, viewer.clone())).await;
+    assert_eq!(file, json!({"digest":digest,"size":75000,"base64":content}));
+    let (_, outsider) = member!(app, "document-outsider");
+    for (uri, cookie) in [(file_uri.clone(), outsider), (format!("{uri}/files/missing"), viewer.clone())] {
+        assert_eq!(test::call_service(&app, download(&uri, cookie)).await.status(), StatusCode::NOT_FOUND);
+    }
+    let anonymous = test::TestRequest::get().uri(&file_uri).to_request();
+    assert_eq!(test::call_service(&app, anonymous).await.status(), StatusCode::UNAUTHORIZED);
+    let resubmitted = json!({"type":"updateRecord","taskId":"goals","patch":{"evidence":[evidence]}});
+    let unchanged: Value = test::call_and_read_body_json(&app, post(resubmitted, 1, admin_cookie())).await;
+    assert_eq!((&unchanged["changed"], &unchanged["workflow"]["version"]), (&json!(false), &json!(1)));
     assert_eq!(
         test::call_service(&app, post(complete.clone(), 1, admin_cookie())).await.status(),
         StatusCode::CONFLICT
@@ -1488,6 +1507,10 @@ async fn documents_and_file_evidence_enforce_server_gates_access_and_conflicts()
         json!({"evidence":[{"id":"x","kind":"file","title":"x","description":"","fileName":"result.txt","base64":"YQ=="}]}),
         json!({"evidence":[{"id":"x","kind":"file","title":"x","description":"","fileName":"../x","size":1,"base64":"YQ=="}]}),
         json!({"evidence":[{"id":"x","kind":"file","title":"x","description":"","fileName":"x","size":1,"base64":"YR=="}]}),
+        json!({"evidence":[{"id":"x","kind":"file","title":"x","description":"","fileName":"x","size":2,"base64":"YQ=="}]}),
+        json!({"evidence":[{"id":"x","kind":"file","title":"x","description":"","fileName":"x","size":1}]}),
+        json!({"evidence":[{"id":"x","kind":"file","title":"x","description":"","fileName":"x","size":1,"digest":digest}]}),
+        json!({"evidence":[{"id":"x","kind":"file","title":"x","description":"","fileName":"x","size":1,"digest":"0".repeat(64)}]}),
         json!({"evidence":[{"id":"x","kind":"link","title":"x","description":"","url":"javascript:alert(1)"}]}),
     ] {
         let bad = json!({"type":"updateRecord","taskId":"goals","patch":patch});

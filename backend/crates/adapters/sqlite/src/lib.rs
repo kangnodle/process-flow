@@ -1,4 +1,5 @@
 mod assignment_store;
+mod inline_files;
 mod membership_store;
 mod preferences_store;
 mod process_store;
@@ -8,6 +9,7 @@ mod search_store;
 mod session_store;
 mod user_store;
 mod workflow_data;
+mod workflow_files;
 mod workflow_store;
 
 pub use assignment_store::SqliteAssignmentStore;

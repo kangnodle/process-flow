@@ -8,7 +8,7 @@ use process_flow_adapter_lancedb::{LanceConfig, LanceRecordIndex};
 use process_flow_adapter_sqlite::{SqliteSearchStore, connect};
 use process_flow_adapter_system::{StorageLocks, UuidGenerator};
 use process_flow_application::ports::{Clock, Embedder, IdGenerator};
-use process_flow_application::search::{SearchSource, VectorIndex};
+use process_flow_application::search::{EmbeddedDocument, SearchSource, VectorIndex};
 use process_flow_runtime::indexing::{repair_search_index, sync_search_jobs};
 use sqlx::SqlitePool;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -17,6 +17,9 @@ use tokio::task::JoinHandle;
 
 use crate::config::AppConfig;
 use crate::wiring::BoxError;
+
+const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(300);
+const SYNC_ROUNDS_BEFORE_COMPACTION: usize = 64;
 
 pub struct Storage {
     pub pool: SqlitePool,
@@ -57,11 +60,19 @@ impl SearchWorker {
         let handle = tokio::spawn(async move {
             let _storage = worker_storage;
             let mut repair_at = tokio::time::Instant::now();
+            let mut uncompacted_rounds = 0;
             loop {
                 if *stopping.borrow() {
                     break;
                 }
-                if tokio::time::Instant::now() >= repair_at {
+                let repair_due = tokio::time::Instant::now() >= repair_at;
+                if repair_due || uncompacted_rounds >= SYNC_ROUNDS_BEFORE_COMPACTION {
+                    if let Err(error) = index.compact().await {
+                        tracing::warn!(%error, "검색 색인 정리 실패");
+                    }
+                    uncompacted_rounds = 0;
+                }
+                if repair_due {
                     match repair_search_index(source.as_ref(), index.as_ref()).await {
                         Ok(report) => {
                             if report.enqueued > 0 {
@@ -74,7 +85,7 @@ impl SearchWorker {
                             for (key, error) in report.failures {
                                 tracing::warn!(workflow = %key.workflow_id, task = %key.task_id, %error, "검색 색인 복구 등록 실패");
                             }
-                            repair_at = tokio::time::Instant::now() + Duration::from_secs(300);
+                            repair_at = tokio::time::Instant::now() + MAINTENANCE_INTERVAL;
                         }
                         Err(error) => {
                             tracing::warn!(%error, "검색 색인 복구 순회 실패");
@@ -92,8 +103,12 @@ impl SearchWorker {
                 .await
                 {
                     Ok(report) => {
+                        uncompacted_rounds += usize::from(report.completed > 0);
                         for (key, error) in report.failures {
                             tracing::warn!(workflow = %key.workflow_id, task = %key.task_id, %error, "검색 색인 작업 실패, 재시도 예약");
+                        }
+                        if report.backlog_likely {
+                            continue;
                         }
                     }
                     Err(error) => tracing::warn!(%error, "검색 작업 큐 조회 실패"),
@@ -146,12 +161,15 @@ pub async fn rebuild_search(config: &AppConfig, storage: Storage) -> Result<(), 
             break;
         }
         after = documents.last().map(|d| d.key.clone());
+        let mut embedded = Vec::with_capacity(documents.len());
         for document in documents {
-            let vector = embedder.embed(&document.text).await.map_err(std::io::Error::other)?;
-            index.upsert(&document, &vector).await?;
-            count += 1;
+            let embedding = embedder.embed(&document.text).await.map_err(std::io::Error::other)?;
+            embedded.push(EmbeddedDocument { document, embedding });
         }
+        index.upsert(&embedded).await?;
+        count += embedded.len();
     }
+    index.compact().await?;
     let mut after = None;
     let mut verified = 0;
     loop {

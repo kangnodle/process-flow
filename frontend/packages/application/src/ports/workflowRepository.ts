@@ -40,6 +40,7 @@ export interface WorkflowFocus {
 export interface WorkflowRepository {
   open(): Promise<SavedWorkflow | undefined>;
   execute(id: string, version: number, command: PersistentAction): Promise<SavedWorkflow>;
+  readFile?(id: string, digest: string): Promise<string>;
   savePreferences?(id: string, patch: WorkspacePreferences): Promise<WorkspacePreferences>;
   switchTo?(id: string | undefined): void;
   saveAssignments?(id: string, expectedVersion: number, input: AssignmentsInput): Promise<Assignments>;

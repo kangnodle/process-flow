@@ -4,15 +4,15 @@ use process_flow_domain::assignment::Assignments;
 use process_flow_domain::membership::{Permission, Role};
 use process_flow_domain::process::Process;
 use process_flow_domain::user::Actor;
-use process_flow_domain::workflow::{Command, Event, Workflow};
-use process_flow_domain::{ProcessId, ProjectId, WorkflowId};
+use process_flow_domain::workflow::{Command, Event, Evidence, FileEvidence, Workflow};
+use process_flow_domain::{ProcessId, ProjectId, RuleViolation, WorkflowId};
 
 use crate::access::{ProjectAccess, Visible, project_not_found};
 use process_flow_application::contexts::workflow::{CommandValidation, ValidatedCommand, WorkflowCommandContext};
 use process_flow_application::error::{AppResult, ApplicationError, RepositoryError};
 use process_flow_application::ports::{
-    AssignmentRepository, Clock, IdGenerator, PreferencesRepository, ProcessRepository, ProjectRepository,
-    WorkflowRepository,
+    AssignmentRepository, Clock, EvidenceFile, IdGenerator, PreferencesRepository, ProcessRepository,
+    ProjectRepository, WorkflowOrigin, WorkflowRepository,
 };
 use process_flow_application::preferences::WorkspacePreferences;
 use process_flow_application::workflow_policy::CommandPlan;
@@ -147,7 +147,7 @@ impl WorkflowService {
         self.execute_validated(
             actor,
             id,
-            ValidatedCommand { command, validation: CommandValidation::Valid },
+            ValidatedCommand { command, validation: CommandValidation::Valid, files: Vec::new() },
             expected_version,
         )
         .await
@@ -162,6 +162,7 @@ impl WorkflowService {
     ) -> AppResult<ExecuteOutcome> {
         let OpenWorkflow { workflow, process, role, assignments, .. } =
             self.open(actor, id, Permission::ExecuteCommand).await?;
+        let input = self.check_file_references(id, input).await?;
         let context = WorkflowCommandContext {
             workflow: &workflow,
             process: &process,
@@ -175,12 +176,39 @@ impl WorkflowService {
 
         let recorded = plan.recorded_events(&actor.user_id, self.deps.clock.now_ms());
         let CommandPlan { workflow: updated, events, .. } = plan;
-        self.deps.workflows.update(&updated, workflow.version, &recorded).await.map_err(|error| match error {
-            RepositoryError::VersionConflict { expected } => ApplicationError::VersionConflict { expected },
-            other => other.into(),
+        self.deps.workflows.update(&updated, workflow.version, &recorded, &input.files).await.map_err(|error| {
+            match error {
+                RepositoryError::VersionConflict { expected } => ApplicationError::VersionConflict { expected },
+                other => other.into(),
+            }
         })?;
 
         Ok(ExecuteOutcome { workflow: updated, process, role, assignments, events })
+    }
+
+    pub async fn file(&self, actor: &Actor, id: &WorkflowId, digest: &str) -> AppResult<EvidenceFile> {
+        self.authorize(actor, id, Permission::ViewProject).await?;
+        self.deps
+            .workflows
+            .file(id, digest)
+            .await?
+            .ok_or_else(|| ApplicationError::NotFound { entity: "첨부파일", id: digest.to_owned() })
+    }
+
+    async fn check_file_references(&self, id: &WorkflowId, input: ValidatedCommand) -> AppResult<ValidatedCommand> {
+        let references: Vec<&FileEvidence> = submitted_files(&input.command)
+            .filter(|item| input.files.iter().all(|file| file.digest != item.digest))
+            .collect();
+        if references.is_empty() || !matches!(input.validation, CommandValidation::Valid) {
+            return Ok(input);
+        }
+        let digests: Vec<&str> = references.iter().map(|item| item.digest.as_str()).collect();
+        let sizes = self.deps.workflows.file_sizes(id, &digests).await?;
+        if references.iter().all(|item| sizes.get(&item.digest) == Some(&item.size)) {
+            return Ok(input);
+        }
+        let error = RuleViolation::InvalidRecord("file content is not stored in this workflow".into());
+        Ok(ValidatedCommand { validation: CommandValidation::InvalidRecord(error), ..input })
     }
 
     pub async fn preferences(&self, actor: &Actor, id: &WorkflowId) -> AppResult<WorkspacePreferences> {
@@ -194,9 +222,9 @@ impl WorkflowService {
         id: &WorkflowId,
         patch: WorkspacePreferences,
     ) -> AppResult<WorkspacePreferences> {
-        let workflow = self.authorize(actor, id, Permission::SavePreferences).await?;
+        let origin = self.authorize(actor, id, Permission::SavePreferences).await?;
         if let Some(task_id) = &patch.selected_task_id {
-            self.load_process(&workflow.process_id)
+            self.load_process(&origin.process_id)
                 .await?
                 .task(task_id)
                 .map_err(|_| ApplicationError::Invalid(format!("공정에 없는 작업입니다: {task_id}")))?;
@@ -207,14 +235,14 @@ impl WorkflowService {
         Ok(self.deps.preferences.merge(id, &patch, self.deps.clock.now_ms()).await?)
     }
 
-    async fn authorize(&self, actor: &Actor, id: &WorkflowId, permission: Permission) -> AppResult<Workflow> {
-        let workflow = self.load(id).await?;
+    async fn authorize(&self, actor: &Actor, id: &WorkflowId, permission: Permission) -> AppResult<WorkflowOrigin> {
         let hidden = || ApplicationError::NotFound { entity: "워크플로", id: id.to_string() };
+        let origin = self.deps.workflows.origin(id).await?.ok_or_else(hidden)?;
         self.deps
             .access
-            .require_workflow(self.deps.projects.as_ref(), actor, &workflow.project_id, permission, hidden)
+            .require_workflow(self.deps.projects.as_ref(), actor, &origin.project_id, permission, hidden)
             .await?;
-        Ok(workflow)
+        Ok(origin)
     }
 
     async fn load(&self, id: &WorkflowId) -> AppResult<Workflow> {
@@ -236,4 +264,15 @@ impl WorkflowService {
             .await?
             .ok_or_else(|| ApplicationError::NotFound { entity: "공정", id: id.to_string() })
     }
+}
+
+fn submitted_files(command: &Command) -> impl Iterator<Item = &FileEvidence> {
+    let evidence = match command {
+        Command::UpdateRecord { evidence, .. } => evidence.as_deref(),
+        _ => None,
+    };
+    evidence.unwrap_or_default().iter().filter_map(|item| match item {
+        Evidence::File(file) => Some(file),
+        Evidence::Link(_) => None,
+    })
 }

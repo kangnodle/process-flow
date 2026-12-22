@@ -8,6 +8,8 @@ use serde::de::DeserializeOwned;
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteQueryResult};
 
+use crate::inline_files::extract_inline_files;
+
 #[derive(Debug, Clone)]
 pub struct SqliteConfig {
     pub url: String,
@@ -41,6 +43,10 @@ pub async fn connect(config: &SqliteConfig) -> RepoResult<SqlitePool> {
     if let Err(error) = sqlx::migrate!().run(&pool).await {
         pool.close().await;
         return Err(backend(error));
+    }
+    if let Err(error) = extract_inline_files(&pool).await {
+        pool.close().await;
+        return Err(error);
     }
     Ok(pool)
 }

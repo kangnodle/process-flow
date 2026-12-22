@@ -71,7 +71,6 @@ function draftContent(record: TaskRecord): string {
       item.fileName,
       item.mediaType,
       item.size,
-      item.base64,
     ]),
   ]);
 }

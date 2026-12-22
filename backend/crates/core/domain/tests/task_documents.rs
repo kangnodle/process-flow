@@ -47,8 +47,8 @@ fn completed_and_locked_records_reject_edits() {
 }
 
 use process_flow_domain::workflow::{
-    Decision, Evidence, FileEvidence, LinkEvidence, ReviewStatus, TaskDocument, TaskRecord, task_form,
-    validate_task_document,
+    Decision, Evidence, FileEvidence, LinkEvidence, ReviewStatus, TaskDocument, TaskRecord, decoded_file_size,
+    task_form, validate_task_document,
 };
 
 fn filled(task: &str) -> TaskRecord {
@@ -73,7 +73,7 @@ fn file() -> FileEvidence {
         file_name: "result.txt".into(),
         media_type: Some("text/plain".into()),
         size: 1,
-        base64: "YQ==".into(),
+        digest: "0".repeat(64),
     }
 }
 
@@ -204,19 +204,15 @@ fn invalid_evidence_is_rejected_before_record_mutation() {
         Err(error) => panic!("expected define_process to succeed: {error:?}"),
     };
     let mut bad = vec![];
-    for encoded in ["%%%%", "YR==", "YQ=", "Y Q==", "YQ==\n"] {
+    for encoded in ["", "YQ==", &"g".repeat(64), &"A".repeat(64), &"0".repeat(63)] {
         let mut item = file();
-        item.base64 = encoded.into();
+        item.digest = encoded.into();
         bad.push(Evidence::File(item));
     }
-    let mut item = file();
-    item.size = 42;
-    bad.push(Evidence::File(item));
     let mut item = file();
     item.file_name = "../result.txt".into();
     bad.push(Evidence::File(item));
     let mut item = file();
-    item.base64 = "AAAA".repeat((2 * 1024 * 1024) / 3 + 1);
     item.size = 2 * 1024 * 1024 + 1;
     bad.push(Evidence::File(item));
     for url in [
@@ -251,7 +247,7 @@ fn document_answers_are_searchable_but_file_bytes_are_not() {
     let mut record = filled("goals");
     record.evidence = Some(vec![Evidence::File(file())]);
     assert!(record.searchable_text().contains("Verified outcome for problem"));
-    assert!(!record.searchable_text().contains("YQ=="));
+    assert!(!record.searchable_text().contains(&"0".repeat(64)));
 }
 
 #[test]
@@ -306,7 +302,6 @@ fn workflow_file_limit_counts_decoded_bytes_and_replacement_does_not_double_coun
     };
     let mut large = file();
     large.size = 2 * 1024 * 1024;
-    large.base64 = format!("{}AAA=", "AAAA".repeat((2 * 1024 * 1024) / 3));
     let mut state = WorkflowState::default();
     for id in ["goals", "user-research", "constraints", "requirements"] {
         state.records.insert(
@@ -334,4 +329,17 @@ fn workflow_file_limit_counts_decoded_bytes_and_replacement_does_not_double_coun
         decide(&process, &WorkflowState::default(), &edit(TaskRecord { evidence: Some(items), ..Default::default() }))
             .is_err()
     );
+}
+
+#[test]
+fn file_content_must_be_canonical_base64_within_the_size_limit() {
+    for (content, size) in [("", 0), ("YQ==", 1), ("YWI=", 2), ("YWJj", 3)] {
+        assert_eq!(decoded_file_size(content), Some(size), "{content}");
+    }
+    for content in ["%%%%", "YR==", "YQ=", "Y Q==", "YQ==\n"] {
+        assert_eq!(decoded_file_size(content), None, "{content}");
+    }
+    let limit = 2 * 1024 * 1024;
+    assert_eq!(decoded_file_size(&format!("{}AAA=", "AAAA".repeat(limit / 3))), Some(limit as u64));
+    assert_eq!(decoded_file_size(&"AAAA".repeat(limit / 3 + 1)), None);
 }

@@ -118,9 +118,9 @@ fn safe_url(value: &str) -> bool {
 }
 
 const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_WORKFLOW_BYTES: usize = 8 * 1024 * 1024;
+const MAX_WORKFLOW_BYTES: u64 = 8 * 1024 * 1024;
 
-fn base64_size(value: &str) -> Option<usize> {
+pub fn decoded_file_size(value: &str) -> Option<u64> {
     let bytes = value.as_bytes();
     if bytes.len() > MAX_FILE_BYTES.div_ceil(3) * 4 || !bytes.len().is_multiple_of(4) {
         return None;
@@ -149,10 +149,14 @@ fn base64_size(value: &str) -> Option<usize> {
         return None;
     }
     let size = bytes.len() / 4 * 3 - padding;
-    (size <= MAX_FILE_BYTES).then_some(size)
+    (size <= MAX_FILE_BYTES).then_some(size as u64)
 }
 
-fn validate_evidence(item: &Evidence) -> Result<usize, RuleViolation> {
+fn is_content_digest(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn validate_evidence(item: &Evidence) -> Result<u64, RuleViolation> {
     if item.id().trim().is_empty()
         || item.id().len() > 128
         || item.id().chars().any(char::is_control)
@@ -182,12 +186,13 @@ fn validate_evidence(item: &Evidence) -> Result<usize, RuleViolation> {
             if item.media_type.as_ref().is_some_and(|mime| mime.len() > 255 || mime.chars().any(char::is_control)) {
                 return Err(invalid("invalid file media type"));
             }
-            let size =
-                base64_size(&item.base64).ok_or_else(|| invalid("file must be canonical base64 and at most 2 MiB"))?;
-            if item.size != size as u64 {
-                return Err(invalid("file size does not match decoded bytes"));
+            if item.size > MAX_FILE_BYTES as u64 {
+                return Err(invalid("file must be at most 2 MiB"));
             }
-            Ok(size)
+            if !is_content_digest(&item.digest) {
+                return Err(invalid("invalid file content digest"));
+            }
+            Ok(item.size)
         }
     }
 }
@@ -212,7 +217,7 @@ pub(super) fn validate_record(
         return Err(invalid("at most 20 evidence items per task"));
     }
     let mut ids = BTreeSet::new();
-    let mut total = 0usize;
+    let mut total = 0u64;
     for item in evidence {
         if !ids.insert(item.id()) {
             return Err(invalid("duplicate evidence ID"));
@@ -222,9 +227,7 @@ pub(super) fn validate_record(
     for (_, other) in state.records.iter().filter(|(id, _)| *id != task_id) {
         for item in other.evidence.iter().flatten() {
             if let Evidence::File(item) = item {
-                total = total
-                    .checked_add(base64_size(&item.base64).ok_or_else(|| invalid("stored evidence is invalid"))?)
-                    .ok_or_else(|| invalid("workflow evidence limit"))?;
+                total = total.checked_add(item.size).ok_or_else(|| invalid("workflow evidence limit"))?;
             }
         }
     }

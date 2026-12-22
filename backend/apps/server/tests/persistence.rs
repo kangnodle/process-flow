@@ -223,7 +223,14 @@ fn workflow_and_searchable_task_record_survive_restart_and_missing_index_is_repa
     assert_eq!(members[1]["user"]["email"], "restart@example.com");
     assert_eq!(reloaded_project["role"], "owner");
     assert_eq!(detail["version"], 1);
-    assert_eq!(detail["records"]["goals"], record);
+    let mut stored = record;
+    let digest = detail["records"]["goals"]["evidence"][0]["digest"].as_str().expect("stored file digest");
+    let evidence = stored["evidence"][0].as_object_mut().expect("file evidence");
+    let content = evidence.remove("base64").expect("submitted file content");
+    evidence.insert("digest".into(), json!(digest));
+    assert_eq!(detail["records"]["goals"], stored);
+    let file = response_json(client.get(format!("{workflows}/{id}/files/{digest}")), StatusCode::OK);
+    assert_eq!(file["base64"], content);
 
     let listed = response_json(client.get(&workflows), StatusCode::OK);
     assert!(
@@ -291,7 +298,7 @@ fn workflow_and_searchable_task_record_survive_restart_and_missing_index_is_repa
     }
     let unchanged = response_json(client.get(&workflow), StatusCode::OK);
     assert_eq!(unchanged["version"], 1);
-    assert_eq!(unchanged["records"]["goals"], record);
+    assert_eq!(unchanged["records"]["goals"], stored);
     repaired.stop();
 
     let output = Command::new(env!("CARGO_BIN_EXE_process-flow-server"))

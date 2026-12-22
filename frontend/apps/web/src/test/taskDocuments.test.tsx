@@ -130,6 +130,44 @@ describe('작업 문서', () => {
     await user.click(screen.getByText(/^이전 작업의 작성 결과/));
     expect(screen.getByRole('button', { name: '인터뷰.txt · 다운로드' })).toBeEnabled();
   });
+  it('저장된 첨부파일은 다운로드할 때만 내용을 받아오고 실패하면 알린다', async () => {
+    const user = userEvent.setup();
+    const download = vi.fn();
+    const readFile = vi.fn().mockRejectedValueOnce(new RequestError('unknown', 'down')).mockResolvedValueOnce('YWJj');
+    const file = { id: 'f', kind: 'file' as const, title: '결과', description: '', fileName: 'a.txt', size: 3 };
+    const initial = createInitialState(STANDARD_PROCESS, 'task');
+    const state = { ...initial, records: { goals: { link: '', note: '', evidence: [{ ...file, digest: 'abc' }] } } };
+    const workflowRepository = {
+      open: async () => ({ id: 'w', version: 1, state, preferences: { view: 'task' as const } }),
+      execute: vi.fn(),
+      readFile,
+    };
+    render(
+      <App
+        platform={{
+          ...createFakePlatform(),
+          workflowRepository,
+          evidenceFiles: { read: vi.fn(), download, createId: () => 'x' },
+        }}
+        initialPreferences={{ locale: 'ko', theme: 'light' }}
+      />,
+    );
+    const button = await screen.findByRole('button', { name: 'a.txt · 다운로드' });
+    expect(readFile).not.toHaveBeenCalled();
+    await user.click(button);
+    expect(await screen.findByText('파일을 내려받지 못했습니다. 다시 시도해주세요.')).toBeInTheDocument();
+    expect(download).not.toHaveBeenCalled();
+    await user.click(button);
+    await waitFor(() =>
+      expect(download).toHaveBeenCalledWith({
+        fileName: 'a.txt',
+        mediaType: 'application/octet-stream',
+        base64: 'YWJj',
+      }),
+    );
+    expect(readFile).toHaveBeenLastCalledWith('w', 'abc');
+    expect(screen.queryByText('파일을 내려받지 못했습니다. 다시 시도해주세요.')).not.toBeInTheDocument();
+  });
   it.each(['unknown', 'versionConflict'] as const)(
     '저장 실패(%s) 시 작성한 문서를 보존하고 완료 명령을 보내지 않는다',
     async (kind) => {

@@ -58,6 +58,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("/workflows", web::get().to(workflows::list))
                         .route("/workflows", web::post().to(workflows::start))
                         .route("/workflows/{workflow_id}", web::get().to(workflows::get))
+                        .route("/workflows/{workflow_id}/files/{digest}", web::get().to(workflows::get_file))
                         .route("/workflows/{workflow_id}/commands", web::post().to(workflows::execute))
                         .route("/workflows/{workflow_id}/assignments", web::get().to(workflows::get_assignments))
                         .route("/workflows/{workflow_id}/assignments", web::put().to(workflows::replace_assignments))

@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use process_flow_application::ports::{Embedder, RepoResult};
 use process_flow_application::search::{
-    SearchCandidate, SearchDocument, SearchJob, SearchJobs, SearchKey, SearchSource, VectorIndex,
+    EmbeddedDocument, SearchCandidate, SearchDocument, SearchJob, SearchJobs, SearchKey, SearchSource, VectorIndex,
 };
 use process_flow_domain::WorkflowId;
 use process_flow_runtime::indexing::{repair_search_index, sync_search_jobs};
@@ -17,6 +17,8 @@ struct State {
     acknowledged: Vec<u64>,
     retried: Vec<(u64, i64)>,
     fail_key: Option<SearchKey>,
+    upsert_sizes: Vec<usize>,
+    removal_sizes: Vec<usize>,
 }
 #[derive(Default)]
 struct Projection(Mutex<State>);
@@ -71,16 +73,22 @@ impl SearchJobs for Projection {
 }
 #[async_trait]
 impl VectorIndex for Projection {
-    async fn upsert(&self, doc: &SearchDocument, _: &[f32]) -> RepoResult<()> {
+    async fn upsert(&self, documents: &[EmbeddedDocument]) -> RepoResult<()> {
         let mut state = self.0.lock().unwrap();
-        if state.fail_key.as_ref() == Some(&doc.key) {
+        state.upsert_sizes.push(documents.len());
+        if documents.iter().any(|item| state.fail_key.as_ref() == Some(&item.document.key)) {
             return Err(process_flow_application::RepositoryError::Backend("injected unavailable index".into()));
         }
-        state.vectors.insert(doc.key.clone(), doc.clone());
+        state.vectors.extend(documents.iter().map(|item| (item.document.key.clone(), item.document.clone())));
         Ok(())
     }
-    async fn remove(&self, key: &SearchKey) -> RepoResult<()> {
-        self.0.lock().unwrap().vectors.remove(key);
+    async fn remove(&self, keys: &[SearchKey]) -> RepoResult<()> {
+        let mut state = self.0.lock().unwrap();
+        state.removal_sizes.push(keys.len());
+        state.vectors.retain(|key, _| !keys.contains(key));
+        Ok(())
+    }
+    async fn compact(&self) -> RepoResult<()> {
         Ok(())
     }
     async fn nearest(&self, _: &[f32], _: Option<&[WorkflowId]>, _: usize) -> RepoResult<Vec<SearchCandidate>> {
@@ -167,9 +175,37 @@ async fn committed_vector_without_acknowledgement_can_replay() {
         state.source.insert(doc.key.clone(), doc.clone());
         state.jobs.push(SearchJob { id: 7, document: doc.clone(), attempts: 0 });
     }
-    VectorIndex::upsert(&projection, &doc, &LetterEmbedder.embed("current").await.unwrap()).await.unwrap();
+    let embedding = LetterEmbedder.embed("current").await.unwrap();
+    projection.upsert(&[EmbeddedDocument { document: doc, embedding }]).await.unwrap();
     sync_search_jobs(&projection, &projection, &projection, &LetterEmbedder, &FixedClock::default()).await.unwrap();
     let state = projection.0.lock().unwrap();
     assert_eq!(state.vectors.len(), 1);
     assert_eq!(state.acknowledged, vec![7]);
+}
+#[tokio::test]
+async fn pending_changes_are_written_in_one_batch_per_kind() {
+    let projection = Projection::default();
+    {
+        let mut state = projection.0.lock().unwrap();
+        for n in 0..40 {
+            let doc = document(&format!("task{n:03}"), n + 1, "current");
+            if n < 30 {
+                state.source.insert(doc.key.clone(), doc.clone());
+            } else {
+                state.vectors.insert(doc.key.clone(), doc.clone());
+            }
+            state.jobs.push(SearchJob { id: n + 1, document: doc, attempts: 0 });
+        }
+    }
+    let first =
+        sync_search_jobs(&projection, &projection, &projection, &LetterEmbedder, &FixedClock::default()).await.unwrap();
+    assert_eq!((first.completed, first.backlog_likely), (32, true));
+    let second =
+        sync_search_jobs(&projection, &projection, &projection, &LetterEmbedder, &FixedClock::default()).await.unwrap();
+    assert_eq!((second.completed, second.backlog_likely), (8, false));
+    let state = projection.0.lock().unwrap();
+    assert_eq!(state.upsert_sizes, vec![30]);
+    assert_eq!(state.removal_sizes, vec![2, 8]);
+    assert_eq!(state.vectors.len(), 30);
+    assert!(state.jobs.is_empty());
 }

@@ -5,6 +5,7 @@ use process_flow_domain::workflow::{Command, Decision, Workflow, decide};
 use process_flow_domain::{RuleViolation, UserId};
 
 use crate::error::{AppResult, ApplicationError};
+use crate::ports::EvidenceFile;
 use crate::workflow_policy::CommandPlan;
 
 pub use process_flow_domain::assignment::WorkflowRole;
@@ -19,6 +20,7 @@ pub enum CommandValidation {
 pub struct ValidatedCommand {
     pub command: Command,
     pub validation: CommandValidation,
+    pub files: Vec<EvidenceFile>,
 }
 
 #[derive(Debug)]
