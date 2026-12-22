@@ -133,30 +133,15 @@ mod tests {
 
     #[test]
     fn numbers_tasks_across_stages() {
-        let process = match define_process(spec(&[("a", &["a1", "a2"]), ("b", &["b1"])])) {
-            Ok(value) => value,
-            Err(error) => panic!("expected define_process to succeed: {error:?}"),
-        };
-        let b1 = match process.task(&"b1".into()) {
-            Ok(value) => value,
-            Err(error) => panic!("expected task to succeed: {error:?}"),
-        };
+        let process =
+            define_process(spec(&[("a", &["a1", "a2"]), ("b", &["b1"])])).expect("process definition is valid");
+        let b1 = process.task(&"b1".into()).expect("task exists in the process");
         assert_eq!((b1.stage_index, b1.number), (1, 3));
         assert_eq!(
-            match process.next_task(&"a2".into()) {
-                Ok(value) => value,
-                Err(error) => panic!("expected next_task to succeed: {error:?}"),
-            }
-            .map(|t| t.id.as_str()),
+            process.next_task(&"a2".into()).expect("task exists in the process").map(|t| t.id.as_str()),
             Some("b1")
         );
-        assert_eq!(
-            match process.next_task(&"b1".into()) {
-                Ok(value) => value,
-                Err(error) => panic!("expected next_task to succeed: {error:?}"),
-            },
-            None
-        );
+        assert_eq!(process.next_task(&"b1".into()).expect("task exists in the process"), None);
     }
 
     #[test]
@@ -170,13 +155,6 @@ mod tests {
     #[test]
     fn round_trips_through_spec() {
         let original = spec(&[("a", &["a1", "a2"]), ("b", &["b1"])]);
-        assert_eq!(
-            match define_process(original.clone()) {
-                Ok(value) => value,
-                Err(error) => panic!("expected define_process to succeed: {error:?}"),
-            }
-            .to_spec(),
-            original
-        );
+        assert_eq!(define_process(original.clone()).expect("process definition is valid").to_spec(), original);
     }
 }

@@ -111,13 +111,7 @@ mod tests {
 
     #[test]
     fn email_is_normalized_and_checked() {
-        assert_eq!(
-            match normalize_email("  Kim@Example.COM ") {
-                Ok(value) => value,
-                Err(error) => panic!("expected normalize_email to succeed: {error:?}"),
-            },
-            "kim@example.com"
-        );
+        assert_eq!(normalize_email("  Kim@Example.COM ").expect("email is valid"), "kim@example.com");
         for bad in
             ["", "kim", "@example.com", "kim@", "kim@example", "kim@@example.com", "k im@example.com", "kim@.com"]
         {
@@ -129,46 +123,29 @@ mod tests {
 
     #[test]
     fn create_and_apply() {
-        let user = match User::create("u1".into(), "Kim@Example.com", " 김개발 ") {
-            Ok(value) => value,
-            Err(error) => panic!("expected User::create to succeed: {error:?}"),
-        };
+        let user = User::create("u1".into(), "Kim@Example.com", " 김개발 ").expect("user input is valid");
         assert_eq!((user.email.as_str(), user.name.as_str(), user.active), ("kim@example.com", "김개발", true));
         assert!(User::create("u".into(), "a@b.co", "  ").is_err());
 
+        assert_eq!(user.apply(&UserPatch::default()).expect("user patch is valid"), None);
         assert_eq!(
-            match user.apply(&UserPatch::default()) {
-                Ok(value) => value,
-                Err(error) => panic!("expected apply to succeed: {error:?}"),
-            },
+            user.apply(&UserPatch { email: Some("KIM@example.com".into()), ..Default::default() })
+                .expect("user patch is valid"),
             None
         );
-        assert_eq!(
-            match user.apply(&UserPatch { email: Some("KIM@example.com".into()), ..Default::default() }) {
-                Ok(value) => value,
-                Err(error) => panic!("expected apply to succeed: {error:?}"),
-            },
-            None
-        );
-        let inactive = match match user.apply(&UserPatch { active: Some(false), ..Default::default() }) {
-            Ok(value) => value,
-            Err(error) => panic!("expected apply to succeed: {error:?}"),
-        } {
-            Some(value) => value,
-            None => panic!("expected returned value to be present"),
-        };
+        let inactive = user
+            .apply(&UserPatch { active: Some(false), ..Default::default() })
+            .expect("user patch is valid")
+            .expect("user patch changes the user");
         assert!(!inactive.active);
         assert_eq!(inactive.version, 1);
         assert!(user.apply(&UserPatch { email: Some("nope".into()), ..Default::default() }).is_err());
 
         assert!(!user.is_admin);
-        let admin = match match user.apply(&UserPatch { is_admin: Some(true), ..Default::default() }) {
-            Ok(value) => value,
-            Err(error) => panic!("expected apply to succeed: {error:?}"),
-        } {
-            Some(value) => value,
-            None => panic!("expected returned value to be present"),
-        };
+        let admin = user
+            .apply(&UserPatch { is_admin: Some(true), ..Default::default() })
+            .expect("user patch is valid")
+            .expect("user patch changes the user");
         assert_eq!(admin.actor(), Actor { user_id: "u1".into(), is_admin: true });
     }
 
@@ -182,22 +159,12 @@ mod tests {
 
     #[test]
     fn last_active_admin_is_kept() {
-        let patch = |user: &User, patch: UserPatch| match match user.apply(&patch) {
-            Ok(value) => value,
-            Err(error) => panic!("expected apply to succeed: {error:?}"),
-        } {
-            Some(value) => value,
-            None => panic!("expected returned value to be present"),
+        let patch = |user: &User, patch: UserPatch| {
+            user.apply(&patch).expect("user patch is valid").expect("user patch changes the user")
         };
-        let member = match User::create("u1".into(), "a@b.co", "가") {
-            Ok(value) => value,
-            Err(error) => panic!("expected User::create to succeed: {error:?}"),
-        };
+        let member = User::create("u1".into(), "a@b.co", "가").expect("user input is valid");
         let admin = patch(
-            &match User::create("u2".into(), "c@d.co", "나") {
-                Ok(value) => value,
-                Err(error) => panic!("expected User::create to succeed: {error:?}"),
-            },
+            &User::create("u2".into(), "c@d.co", "나").expect("user input is valid"),
             UserPatch { is_admin: Some(true), ..Default::default() },
         );
         let demoted = patch(&admin, UserPatch { is_admin: Some(false), ..Default::default() });

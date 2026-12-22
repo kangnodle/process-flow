@@ -136,9 +136,9 @@ pub async fn repair_search_index(source: &dyn SearchSource, index: &dyn VectorIn
         let candidate = match (originals.front(), indexed.front()) {
             (None, None) => break,
             (Some(original), Some(projection)) if original.key == projection.key => {
-                let original = originals.pop_front().expect("source front exists");
-                let projection = indexed.pop_front().expect("index front exists");
-                (original != projection).then_some(original)
+                let is_outdated = original != projection;
+                indexed.pop_front();
+                originals.pop_front().filter(|_| is_outdated)
             }
             (Some(original), Some(projection)) if original.key < projection.key => originals.pop_front(),
             (Some(_), None) => originals.pop_front(),

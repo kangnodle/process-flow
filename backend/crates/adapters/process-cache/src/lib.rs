@@ -73,19 +73,11 @@ mod tests {
     impl ProcessRepository for Counting {
         async fn find(&self, id: &ProcessId) -> RepoResult<Option<Process>> {
             self.finds.fetch_add(1, Ordering::SeqCst);
-            Ok(match self.stored.read() {
-                Ok(value) => value,
-                Err(error) => panic!("expected read to succeed: {error:?}"),
-            }
-            .clone()
-            .filter(|p| p.id() == id))
+            Ok(self.stored.read().expect("stored process lock").clone().filter(|p| p.id() == id))
         }
 
         async fn save(&self, process: &Process) -> RepoResult<()> {
-            *match self.stored.write() {
-                Ok(value) => value,
-                Err(error) => panic!("expected write to succeed: {error:?}"),
-            } = Some(process.clone());
+            *self.stored.write().expect("stored process lock") = Some(process.clone());
             Ok(())
         }
     }
@@ -93,27 +85,12 @@ mod tests {
     #[tokio::test]
     async fn reads_each_process_from_the_store_once() {
         let inner = Arc::new(Counting::default());
-        match inner.save(&standard_process()).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected save to succeed: {error:?}"),
-        };
+        inner.save(&standard_process()).await.expect("process is saved");
         let cache = CachedProcessRepository::new(inner.clone());
         let id: ProcessId = STANDARD_PROCESS_ID.into();
 
-        assert_eq!(
-            match cache.find(&id).await {
-                Ok(value) => value,
-                Err(error) => panic!("expected find to succeed: {error:?}"),
-            },
-            Some(standard_process())
-        );
-        assert_eq!(
-            match cache.find(&id).await {
-                Ok(value) => value,
-                Err(error) => panic!("expected find to succeed: {error:?}"),
-            },
-            Some(standard_process())
-        );
+        assert_eq!(cache.find(&id).await.expect("process lookup completes"), Some(standard_process()));
+        assert_eq!(cache.find(&id).await.expect("process lookup completes"), Some(standard_process()));
         assert_eq!(inner.finds.load(Ordering::SeqCst), 1);
     }
 
@@ -123,24 +100,9 @@ mod tests {
         let cache = CachedProcessRepository::new(inner.clone());
         let id: ProcessId = STANDARD_PROCESS_ID.into();
 
-        assert_eq!(
-            match cache.find(&id).await {
-                Ok(value) => value,
-                Err(error) => panic!("expected find to succeed: {error:?}"),
-            },
-            None
-        );
-        match cache.save(&standard_process()).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected save to succeed: {error:?}"),
-        };
-        assert_eq!(
-            match cache.find(&id).await {
-                Ok(value) => value,
-                Err(error) => panic!("expected find to succeed: {error:?}"),
-            },
-            Some(standard_process())
-        );
+        assert_eq!(cache.find(&id).await.expect("process lookup completes"), None);
+        cache.save(&standard_process()).await.expect("process is saved");
+        assert_eq!(cache.find(&id).await.expect("process lookup completes"), Some(standard_process()));
         assert_eq!(inner.finds.load(Ordering::SeqCst), 1);
     }
 }

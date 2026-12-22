@@ -294,10 +294,7 @@ mod tests {
 
     fn poison<T>(lock: &Mutex<T>) {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = match lock.lock() {
-                Ok(guard) => guard,
-                Err(error) => panic!("test lock was already poisoned: {error}"),
-            };
+            let _guard = lock.lock().expect("test lock is not poisoned yet");
             panic!("poison authentication state for regression test");
         }));
         assert!(result.is_err());

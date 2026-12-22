@@ -197,23 +197,18 @@ mod tests {
     use crate::process::{ProcessSpec, StageSpec, define_process};
 
     fn process() -> Process {
-        match define_process(ProcessSpec {
+        define_process(ProcessSpec {
             id: "p".into(),
             stages: vec![
                 StageSpec { id: "a".into(), tasks: vec!["a1".into(), "a2".into()] },
                 StageSpec { id: "b".into(), tasks: vec!["b1".into()] },
             ],
-        }) {
-            Ok(value) => value,
-            Err(error) => panic!("expected define_process to succeed: {error:?}"),
-        }
+        })
+        .expect("process definition is valid")
     }
 
     fn task<'p>(p: &'p Process, id: &str) -> &'p TaskDef {
-        match p.task(&id.into()) {
-            Ok(value) => value,
-            Err(error) => panic!("expected task to succeed: {error:?}"),
-        }
+        p.task(&id.into()).expect("task exists in the process")
     }
 
     #[test]
@@ -221,38 +216,24 @@ mod tests {
         let p = process();
         let phase = Phase::default();
         assert_eq!(phase.current_task(&p).map(|t| t.id.as_str()), Some("a1"));
-        let phase = match match phase.complete(&p, task(&p, "a1")) {
-            Ok(value) => value,
-            Err(error) => panic!("expected complete to succeed: {error:?}"),
-        } {
-            Some(value) => value,
-            None => panic!("expected returned value to be present"),
-        };
+        let phase = phase
+            .complete(&p, task(&p, "a1"))
+            .expect("task completion is accepted")
+            .expect("task completion changes the phase");
         assert_eq!(phase.complete(&p, task(&p, "a1")), Ok(None));
-        let phase = match match phase.complete(&p, task(&p, "a2")) {
-            Ok(value) => value,
-            Err(error) => panic!("expected complete to succeed: {error:?}"),
-        } {
-            Some(value) => value,
-            None => panic!("expected returned value to be present"),
-        };
+        let phase = phase
+            .complete(&p, task(&p, "a2"))
+            .expect("task completion is accepted")
+            .expect("task completion changes the phase");
         assert_eq!(phase, Phase::AwaitingApproval { stage_index: 0 });
         assert!(phase.is_stage_locked(1));
-        let phase = match match phase.approve(&p, 0) {
-            Ok(value) => value,
-            Err(error) => panic!("expected approve to succeed: {error:?}"),
-        } {
-            Some(value) => value,
-            None => panic!("expected returned value to be present"),
-        };
+        let phase =
+            phase.approve(&p, 0).expect("phase approval is accepted").expect("phase approval changes the phase");
         assert_eq!(phase, Phase::Working { stage_index: 1, completed: 0 });
-        let phase = match match phase.complete(&p, task(&p, "b1")) {
-            Ok(value) => value,
-            Err(error) => panic!("expected complete to succeed: {error:?}"),
-        } {
-            Some(value) => value,
-            None => panic!("expected returned value to be present"),
-        };
+        let phase = phase
+            .complete(&p, task(&p, "b1"))
+            .expect("task completion is accepted")
+            .expect("task completion changes the phase");
         assert_eq!(phase, Phase::Finished);
         assert_eq!(phase.completed_count(&p), 3);
     }

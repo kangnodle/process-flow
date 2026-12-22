@@ -1037,9 +1037,9 @@ mod document_contract_tests {
     fn valid_document_and_evidence_json_preserve_optional_fields() {
         for review in ["pending", "passed", "blocked"] {
             let source = json!({"version":1,"answers":{"goal":"Clear outcome"},"reviewStatus":review});
-            let dto: TaskDocumentDto = serde_json::from_value(source.clone()).unwrap();
-            let document = TaskDocument::try_from(dto).unwrap();
-            assert_eq!(serde_json::to_value(TaskDocumentDto::from(&document)).unwrap(), source);
+            let dto: TaskDocumentDto = serde_json::from_value(source.clone()).expect("JSON matches the DTO");
+            let document = TaskDocument::try_from(dto).expect("task document DTO is valid");
+            assert_eq!(serde_json::to_value(TaskDocumentDto::from(&document)).expect("DTO serializes to JSON"), source);
         }
         for media in [None, Some(""), Some("text/plain")] {
             let mut file = json!({"id":"file","kind":"file","title":"Proof","description":"Evidence","fileName":"proof.txt","size":1,"digest":"stored"});
@@ -1050,9 +1050,10 @@ mod document_contract_tests {
                 file,
                 json!({"id":"link","kind":"link","title":"Reference","description":"","url":"https://example.com"}),
             ] {
-                let dto: EvidenceDto = serde_json::from_value(source.clone()).unwrap();
-                let evidence = Evidence::try_from(dto).unwrap();
-                let encoded: Value = serde_json::to_value(EvidenceDto::from(&evidence)).unwrap();
+                let dto: EvidenceDto = serde_json::from_value(source.clone()).expect("JSON matches the DTO");
+                let evidence = Evidence::try_from(dto).expect("evidence DTO is valid");
+                let encoded: Value =
+                    serde_json::to_value(EvidenceDto::from(&evidence)).expect("DTO serializes to JSON");
                 assert_eq!(encoded, source);
             }
         }

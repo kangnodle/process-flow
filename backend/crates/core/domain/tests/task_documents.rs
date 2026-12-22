@@ -3,29 +3,20 @@ use process_flow_domain::workflow::{Command, Phase, WorkflowState, decide};
 
 #[test]
 fn standard_task_cannot_complete_without_document() {
-    let process = match define_process(standard_spec()) {
-        Ok(value) => value,
-        Err(error) => panic!("expected define_process to succeed: {error:?}"),
-    };
+    let process = define_process(standard_spec()).expect("process definition is valid");
     assert!(decide(&process, &WorkflowState::default(), &Command::CompleteTask { task_id: "goals".into() }).is_err());
 }
 
 #[test]
 fn legacy_completion_cannot_be_approved() {
-    let process = match define_process(standard_spec()) {
-        Ok(value) => value,
-        Err(error) => panic!("expected define_process to succeed: {error:?}"),
-    };
+    let process = define_process(standard_spec()).expect("process definition is valid");
     let state = WorkflowState { phase: Phase::AwaitingApproval { stage_index: 0 }, ..Default::default() };
     assert!(decide(&process, &state, &Command::ApproveStage { stage_index: 0 }).is_err());
 }
 
 #[test]
 fn completed_and_locked_records_reject_edits() {
-    let process = match define_process(standard_spec()) {
-        Ok(value) => value,
-        Err(error) => panic!("expected define_process to succeed: {error:?}"),
-    };
+    let process = define_process(standard_spec()).expect("process definition is valid");
     let edit = Command::UpdateRecord {
         task_id: "goals".into(),
         link: None,
@@ -89,51 +80,34 @@ fn edit(record: TaskRecord) -> Command {
 
 #[test]
 fn every_catalog_field_is_required_and_placeholder_or_review_cannot_bypass() {
-    let process = match define_process(standard_spec()) {
-        Ok(value) => value,
-        Err(error) => panic!("expected define_process to succeed: {error:?}"),
-    };
+    let process = define_process(standard_spec()).expect("process definition is valid");
     assert_eq!(process.task_count(), 25);
     let catalog: serde_json::Value =
-        match serde_json::from_str(include_str!("../../../../../contracts/task-forms.json")) {
-            Ok(value) => value,
-            Err(error) => panic!("expected serde_json::from_str to succeed: {error:?}"),
-        };
-    assert_eq!(
-        match catalog.as_object() {
-            Some(value) => value,
-            None => panic!("expected as_object to be present"),
-        }
-        .len(),
-        process.task_count()
-    );
+        serde_json::from_str(include_str!("../../../../../contracts/task-forms.json")).expect("JSON text is valid");
+    assert_eq!(catalog.as_object().expect("catalog is an object").len(), process.task_count());
     for task in process.tasks() {
         let fields = task_form(task.id.as_str());
         assert!(!fields.is_empty());
         assert_eq!(
             fields.iter().map(|f| f.id).collect::<Vec<_>>(),
-            match catalog[task.id.as_str()].as_array() {
-                Some(value) => value,
-                None => panic!("expected as_array to be present"),
-            }
-            .iter()
-            .map(|f| match f["id"].as_str() {
-                Some(value) => value,
-                None => panic!("expected as_str to be present"),
-            })
-            .collect::<Vec<_>>()
+            catalog[task.id.as_str()]
+                .as_array()
+                .expect("catalog task entry is an array")
+                .iter()
+                .map(|f| f["id"].as_str().expect("field id is a string"))
+                .collect::<Vec<_>>()
         );
         let record = filled(task.id.as_str());
         assert!(validate_task_document(task.id.as_str(), &record).is_empty());
         for field in fields {
             for answer in ["", "  ", "...", "TBD", "n/a", "해당 없음: 제외 사유", "n/a: out of scope"] {
                 let mut missing = record.clone();
-                match missing.document.as_mut() {
-                    Some(value) => value,
-                    None => panic!("expected as_mut to be present"),
-                }
-                .answers
-                .insert(field.id.into(), answer.into());
+                missing
+                    .document
+                    .as_mut()
+                    .expect("record has a document")
+                    .answers
+                    .insert(field.id.into(), answer.into());
                 assert!(
                     validate_task_document(task.id.as_str(), &missing).contains(&field.id.to_owned()),
                     "{} {} {answer}",
@@ -144,11 +118,7 @@ fn every_catalog_field_is_required_and_placeholder_or_review_cannot_bypass() {
         }
         for review in [ReviewStatus::Pending, ReviewStatus::Blocked] {
             let mut pending = record.clone();
-            match pending.document.as_mut() {
-                Some(value) => value,
-                None => panic!("expected as_mut to be present"),
-            }
-            .review_status = review;
+            pending.document.as_mut().expect("record has a document").review_status = review;
             assert!(validate_task_document(task.id.as_str(), &pending).contains(&"reviewStatus".into()));
         }
     }
@@ -156,41 +126,32 @@ fn every_catalog_field_is_required_and_placeholder_or_review_cannot_bypass() {
 
 #[test]
 fn completion_event_keeps_full_document_evidence_snapshot_after_rework() {
-    let process = match define_process(standard_spec()) {
-        Ok(value) => value,
-        Err(error) => panic!("expected define_process to succeed: {error:?}"),
-    };
+    let process = define_process(standard_spec()).expect("process definition is valid");
     let mut record = filled("goals");
     record.link = "https://example.com/legacy".into();
     record.note = "Legacy note".into();
     record.evidence = Some(vec![Evidence::File(file())]);
     let state = WorkflowState { records: [("goals".into(), record.clone())].into(), ..Default::default() };
     let Decision::Changed { state: done, events } =
-        (match decide(&process, &state, &Command::CompleteTask { task_id: "goals".into() }) {
-            Ok(value) => value,
-            Err(error) => panic!("expected decide to succeed: {error:?}"),
-        })
+        decide(&process, &state, &Command::CompleteTask { task_id: "goals".into() }).expect("command is accepted")
     else {
-        panic!()
+        panic!("command must change the workflow state")
     };
     assert!(
         matches!(&events[0], process_flow_domain::workflow::Event::TaskCompleted { record: snapshot, .. } if snapshot == &record)
     );
     let Decision::Changed { state: reopened, .. } =
-        (match decide(&process, &done, &Command::ReopenTask { task_id: "goals".into() }) {
-            Ok(value) => value,
-            Err(error) => panic!("expected decide to succeed: {error:?}"),
-        })
+        decide(&process, &done, &Command::ReopenTask { task_id: "goals".into() }).expect("command is accepted")
     else {
-        panic!()
+        panic!("command must change the workflow state")
     };
     let mut changed = record.clone();
-    match changed.document.as_mut() {
-        Some(value) => value,
-        None => panic!("expected as_mut to be present"),
-    }
-    .answers
-    .insert("problem".into(), "Revised problem".into());
+    changed
+        .document
+        .as_mut()
+        .expect("record has a document")
+        .answers
+        .insert("problem".into(), "Revised problem".into());
     assert!(decide(&process, &reopened, &edit(changed)).is_ok());
     assert!(
         matches!(&events[0], process_flow_domain::workflow::Event::TaskCompleted { record: snapshot, .. } if snapshot == &record)
@@ -199,10 +160,7 @@ fn completion_event_keeps_full_document_evidence_snapshot_after_rework() {
 
 #[test]
 fn invalid_evidence_is_rejected_before_record_mutation() {
-    let process = match define_process(standard_spec()) {
-        Ok(value) => value,
-        Err(error) => panic!("expected define_process to succeed: {error:?}"),
-    };
+    let process = define_process(standard_spec()).expect("process definition is valid");
     let mut bad = vec![];
     for encoded in ["", "YQ==", &"g".repeat(64), &"A".repeat(64), &"0".repeat(63)] {
         let mut item = file();
@@ -252,10 +210,7 @@ fn document_answers_are_searchable_but_file_bytes_are_not() {
 
 #[test]
 fn evidence_edit_invalidates_previous_review_unless_explicitly_reviewed() {
-    let process = match define_process(standard_spec()) {
-        Ok(value) => value,
-        Err(error) => panic!("expected define_process to succeed: {error:?}"),
-    };
+    let process = define_process(standard_spec()).expect("process definition is valid");
     let state = WorkflowState { records: [("goals".into(), filled("goals"))].into(), ..Default::default() };
     let command = Command::UpdateRecord {
         task_id: "goals".into(),
@@ -264,18 +219,11 @@ fn evidence_edit_invalidates_previous_review_unless_explicitly_reviewed() {
         document: None,
         evidence: Some(vec![Evidence::File(file())]),
     };
-    let Decision::Changed { state, .. } = (match decide(&process, &state, &command) {
-        Ok(value) => value,
-        Err(error) => panic!("expected decide to succeed: {error:?}"),
-    }) else {
-        panic!()
+    let Decision::Changed { state, .. } = decide(&process, &state, &command).expect("command is accepted") else {
+        panic!("command must change the workflow state")
     };
     assert_eq!(
-        match state.record(&"goals".into()).document {
-            Some(value) => value,
-            None => panic!("expected returned value to be present"),
-        }
-        .review_status,
+        state.record(&"goals".into()).document.expect("updated record has a document").review_status,
         ReviewStatus::Pending
     );
 }
@@ -284,22 +232,14 @@ fn evidence_edit_invalidates_previous_review_unless_explicitly_reviewed() {
 fn not_applicable_variants_cannot_bypass_required_content() {
     for answer in ["N/A : reason", "N/A： reason", "N/A - reason", "해당 없음 ： 제외 사유"] {
         let mut record = filled("goals");
-        match record.document.as_mut() {
-            Some(value) => value,
-            None => panic!("expected as_mut to be present"),
-        }
-        .answers
-        .insert("problem".into(), answer.into());
+        record.document.as_mut().expect("record has a document").answers.insert("problem".into(), answer.into());
         assert!(validate_task_document("goals", &record).contains(&"problem".into()), "{answer}");
     }
 }
 
 #[test]
 fn workflow_file_limit_counts_decoded_bytes_and_replacement_does_not_double_count() {
-    let process = match define_process(standard_spec()) {
-        Ok(value) => value,
-        Err(error) => panic!("expected define_process to succeed: {error:?}"),
-    };
+    let process = define_process(standard_spec()).expect("process definition is valid");
     let mut large = file();
     large.size = 2 * 1024 * 1024;
     let mut state = WorkflowState::default();
@@ -318,11 +258,11 @@ fn workflow_file_limit_counts_decoded_bytes_and_replacement_does_not_double_coun
         .is_ok()
     );
     let mut added = state.record(&"goals".into());
-    match added.evidence.as_mut() {
-        Some(value) => value,
-        None => panic!("expected as_mut to be present"),
-    }
-    .push(Evidence::File(FileEvidence { id: "second".into(), ..file() }));
+    added
+        .evidence
+        .as_mut()
+        .expect("record has evidence")
+        .push(Evidence::File(FileEvidence { id: "second".into(), ..file() }));
     assert!(decide(&process, &state, &edit(added)).is_err());
     let items: Vec<_> = (0..21).map(|index| Evidence::File(FileEvidence { id: index.to_string(), ..file() })).collect();
     assert!(

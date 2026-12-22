@@ -173,22 +173,14 @@ mod tests {
                     .collect(),
             });
         }
-        match match decide(process, &state, &command) {
-            Ok(value) => value,
-            Err(error) => panic!("expected decide to succeed: {error:?}"),
-        } {
+        match decide(process, &state, &command).expect("command is accepted") {
             Decision::Changed { state, .. } => state,
             Decision::Unchanged => state.clone(),
         }
     }
 
     fn complete_stage(process: &Process, mut state: WorkflowState, stage_index: usize) -> WorkflowState {
-        for task in &match process.stage(stage_index) {
-            Ok(value) => value,
-            Err(error) => panic!("expected stage to succeed: {error:?}"),
-        }
-        .tasks
-        {
+        for task in &process.stage(stage_index).expect("stage exists in the process").tasks {
             state = run(process, &state, Command::CompleteTask { task_id: task.id.clone() });
         }
         state
@@ -223,15 +215,7 @@ mod tests {
         assert_eq!(planning[0].readiness, Readiness::AfterTasks { remaining: 1 });
         assert_eq!(planning[5].readiness, Readiness::AfterTasks { remaining: 6 });
         let design: Vec<_> = bob.assigned.iter().filter(|item| item.stage_index == 1).collect();
-        assert_eq!(
-            design.len(),
-            match process.stage(1) {
-                Ok(value) => value,
-                Err(error) => panic!("expected stage to succeed: {error:?}"),
-            }
-            .tasks
-            .len()
-        );
+        assert_eq!(design.len(), process.stage(1).expect("stage exists in the process").tasks.len());
         assert!(design.iter().all(|item| item.readiness == Readiness::StageLocked));
 
         let state = run(&process, &state, Command::CompleteTask { task_id: "goals".into() });
@@ -260,12 +244,7 @@ mod tests {
         assert!(of(&process, &awaiting, "bob", Role::Editor).assigned.iter().all(|item| item.stage_index == 1));
 
         let approved = run(&process, &awaiting, Command::ApproveStage { stage_index: 0 });
-        let design_tasks = match process.stage(1) {
-            Ok(value) => value,
-            Err(error) => panic!("expected stage to succeed: {error:?}"),
-        }
-        .tasks
-        .len();
+        let design_tasks = process.stage(1).expect("stage exists in the process").tasks.len();
         assert_eq!(approvals(&approved), vec![(1, Readiness::AfterTasks { remaining: design_tasks })]);
         assert_eq!(of(&process, &approved, "bob", Role::Editor).assigned[0].readiness, Readiness::Ready);
     }

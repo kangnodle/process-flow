@@ -112,23 +112,18 @@ mod tests {
     use crate::workflow::{Phase, overall_progress};
 
     fn process() -> Process {
-        match define_process(ProcessSpec {
+        define_process(ProcessSpec {
             id: "p".into(),
             stages: vec![
                 StageSpec { id: "a".into(), tasks: vec!["a1".into(), "a2".into()] },
                 StageSpec { id: "b".into(), tasks: vec!["b1".into()] },
             ],
-        }) {
-            Ok(value) => value,
-            Err(error) => panic!("expected define_process to succeed: {error:?}"),
-        }
+        })
+        .expect("process definition is valid")
     }
 
     fn apply(process: &Process, state: WorkflowState, command: Command) -> WorkflowState {
-        match match decide(process, &state, &command) {
-            Ok(value) => value,
-            Err(error) => panic!("expected decide to succeed: {error:?}"),
-        } {
+        match decide(process, &state, &command).expect("command is accepted") {
             Decision::Unchanged => state,
             Decision::Changed { state, .. } => state,
         }
@@ -165,10 +160,9 @@ mod tests {
         assert!(state.is_stage_locked(1));
         assert_eq!(overall_progress(&p, &state).done, 2);
 
-        let Decision::Changed { state, events } = (match decide(&p, &state, &Command::ApproveStage { stage_index: 0 }) {
-            Ok(value) => value,
-            Err(error) => panic!("expected decide to succeed: {error:?}"),
-        }) else {
+        let Decision::Changed { state, events } =
+            decide(&p, &state, &Command::ApproveStage { stage_index: 0 }).expect("command is accepted")
+        else {
             panic!("변경되어야 합니다")
         };
         assert_eq!(state.phase, Phase::Working { stage_index: 1, completed: 0 });
@@ -213,10 +207,8 @@ mod tests {
     fn reopening_before_next_stage_work_revokes_approval() {
         let p = process();
         let state = WorkflowState { phase: Phase::Working { stage_index: 1, completed: 0 }, ..Default::default() };
-        let Decision::Changed { state, events } = (match decide(&p, &state, &reopen("a2")) {
-            Ok(value) => value,
-            Err(error) => panic!("expected decide to succeed: {error:?}"),
-        }) else {
+        let Decision::Changed { state, events } = decide(&p, &state, &reopen("a2")).expect("command is accepted")
+        else {
             panic!("변경되어야 합니다")
         };
         assert_eq!(state.phase, Phase::Working { stage_index: 0, completed: 1 });
@@ -234,10 +226,9 @@ mod tests {
 
         assert_eq!(decide(&p, &state, &request("a2", "  ")), Err(RuleViolation::ReworkReasonRequired.into()));
 
-        let Decision::Changed { state, events } = (match decide(&p, &state, &request("a2", " 누락 ")) {
-            Ok(value) => value,
-            Err(error) => panic!("expected decide to succeed: {error:?}"),
-        }) else {
+        let Decision::Changed { state, events } =
+            decide(&p, &state, &request("a2", " 누락 ")).expect("command is accepted")
+        else {
             panic!("변경되어야 합니다")
         };
         assert_eq!(state.phase, Phase::Working { stage_index: 0, completed: 1 });
@@ -249,13 +240,7 @@ mod tests {
                 Event::ReworkRequested { task_id: "a2".into(), until_number: 3, reason: "누락".into() },
             ]
         );
-        assert!(state.is_rework(
-            &p,
-            match p.task(&"b1".into()) {
-                Ok(value) => value,
-                Err(error) => panic!("expected task to succeed: {error:?}"),
-            }
-        ));
+        assert!(state.is_rework(&p, p.task(&"b1".into()).expect("task exists in the process")));
         assert_eq!(
             decide(&p, &state, &request("b1", "왜")),
             Err(RuleViolation::ReworkNotDone { task_id: "b1".into() }.into())
@@ -264,10 +249,8 @@ mod tests {
         let state = apply(&p, state, complete("a2"));
         let state = apply(&p, state, Command::ApproveStage { stage_index: 0 });
         assert!(state.rework.is_some());
-        let Decision::Changed { state, events } = (match decide(&p, &state, &complete("b1")) {
-            Ok(value) => value,
-            Err(error) => panic!("expected decide to succeed: {error:?}"),
-        }) else {
+        let Decision::Changed { state, events } = decide(&p, &state, &complete("b1")).expect("command is accepted")
+        else {
             panic!("변경되어야 합니다")
         };
         assert_eq!(state.rework, None);

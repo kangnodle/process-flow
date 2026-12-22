@@ -100,10 +100,7 @@ mod tests {
 
     #[test]
     fn defaults_to_sqlite_and_lancedb() {
-        let c = match config(&[]) {
-            Ok(value) => value,
-            Err(error) => panic!("expected config to succeed: {error:?}"),
-        };
+        let c = config(&[]).expect("configuration is valid");
         assert_eq!((c.host.as_str(), c.port), ("127.0.0.1", 8080));
         assert_eq!(c.sqlite.url, "sqlite://data/process-flow.sqlite3");
         assert_eq!(c.allowed_origins, vec!["http://localhost:5173"]);
@@ -113,17 +110,15 @@ mod tests {
 
     #[test]
     fn reads_overrides() {
-        let c = match config(&[
+        let c = config(&[
             ("APP_PORT", "9000"),
             ("SQLITE_URL", "sqlite::memory:"),
             ("LANCEDB_URI", "data/test-search.lancedb"),
             ("CORS_ALLOWED_ORIGINS", "http://a.test, http://b.test"),
             ("COOKIE_SECURE", "TRUE"),
             ("SESSION_TTL_HOURS", "12"),
-        ]) {
-            Ok(value) => value,
-            Err(error) => panic!("expected config to succeed: {error:?}"),
-        };
+        ])
+        .expect("configuration is valid");
         assert_eq!(c.port, 9000);
         assert_eq!(c.sqlite.url, "sqlite::memory:");
         assert_eq!(c.lancedb_uri, "data/test-search.lancedb");
@@ -133,9 +128,15 @@ mod tests {
 
     #[test]
     fn rejects_bad_values() {
-        assert_eq!(config(&[("APP_PORT", "x")]).unwrap_err().key, "APP_PORT");
-        assert_eq!(config(&[("EMBEDDING_DIMENSION", "0")]).unwrap_err().key, "EMBEDDING_DIMENSION");
-        assert_eq!(config(&[("COOKIE_SECURE", "yes")]).unwrap_err().key, "COOKIE_SECURE");
-        assert_eq!(config(&[("SESSION_TTL_HOURS", "0")]).unwrap_err().key, "SESSION_TTL_HOURS");
+        assert_eq!(config(&[("APP_PORT", "x")]).expect_err("invalid value is rejected").key, "APP_PORT");
+        assert_eq!(
+            config(&[("EMBEDDING_DIMENSION", "0")]).expect_err("invalid value is rejected").key,
+            "EMBEDDING_DIMENSION"
+        );
+        assert_eq!(config(&[("COOKIE_SECURE", "yes")]).expect_err("invalid value is rejected").key, "COOKIE_SECURE");
+        assert_eq!(
+            config(&[("SESSION_TTL_HOURS", "0")]).expect_err("invalid value is rejected").key,
+            "SESSION_TTL_HOURS"
+        );
     }
 }

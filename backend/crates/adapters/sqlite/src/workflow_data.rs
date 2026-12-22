@@ -262,11 +262,19 @@ mod contract_tests {
                     document: Some(document.to_string()),
                     evidence: Some(evidence.to_string()),
                 };
-                let (task_id, record) = row.into_domain().unwrap();
-                let stored_document: Value =
-                    serde_json::from_str(&task_document_json(&record).unwrap().unwrap()).unwrap();
-                let stored_evidence: Value =
-                    serde_json::from_str(&task_evidence_json(&record).unwrap().unwrap()).unwrap();
+                let (task_id, record) = row.into_domain().expect("stored record is valid");
+                let stored_document: Value = serde_json::from_str(
+                    &task_document_json(&record)
+                        .expect("record serializes to JSON")
+                        .expect("record has the serialized field"),
+                )
+                .expect("JSON text is valid");
+                let stored_evidence: Value = serde_json::from_str(
+                    &task_evidence_json(&record)
+                        .expect("record serializes to JSON")
+                        .expect("record has the serialized field"),
+                )
+                .expect("JSON text is valid");
                 assert_eq!(stored_document, document);
                 assert_eq!(stored_evidence, evidence);
                 let event = Event::RecordUpdated { task_id, record };

@@ -27,19 +27,13 @@ fn api_state(services: &InMemoryServices) -> ApiState {
 
 async fn fresh_services() -> InMemoryServices {
     let services = in_memory_services();
-    match services.processes.install(standard_spec()).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected install to succeed: {error:?}"),
-    };
+    services.processes.install(standard_spec()).await.expect("standard process is installed");
     services
 }
 
 async fn services() -> InMemoryServices {
     let services = fresh_services().await;
-    let grant = match services.auth.setup(ADMIN_EMAIL, "관리자", PASSWORD).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected setup to succeed: {error:?}"),
-    };
+    let grant = services.auth.setup(ADMIN_EMAIL, "관리자", PASSWORD).await.expect("first administrator is set up");
     assert_eq!(grant.token, "token1");
     services
 }
@@ -72,10 +66,7 @@ macro_rules! project {
             test::TestRequest::post().uri("/api/v1/projects").set_json(json!({ "name": "테스트" })).cookie(admin_cookie()).to_request(),
         )
         .await;
-        match project["id"].as_str() {
-            Some(id) => id,
-            None => panic!("expected project id to be a string"),
-        }.to_owned()
+        project["id"].as_str().expect("project id is a string").to_owned()
     }};
 }
 
@@ -109,14 +100,7 @@ async fn health_and_process_structure() {
         test::TestRequest::get().uri("/api/v1/processes/standard").cookie(admin_cookie()).to_request(),
     )
     .await;
-    assert_eq!(
-        match process["stages"].as_array() {
-            Some(value) => value,
-            None => panic!("expected as_array to be present"),
-        }
-        .len(),
-        6
-    );
+    assert_eq!(process["stages"].as_array().expect("process response has a stages array").len(), 6);
     assert_eq!(process["stages"][0]["tasks"][0], json!({ "id": "goals", "number": 1 }));
 
     let missing = test::call_service(
@@ -160,11 +144,7 @@ async fn workflow_lifecycle_over_http() {
     .await;
     assert_eq!(created.status(), StatusCode::CREATED);
     let workflow: Value = test::read_body_json(created).await;
-    let id = match workflow["id"].as_str() {
-        Some(value) => value,
-        None => panic!("expected as_str to be present"),
-    }
-    .to_owned();
+    let id = workflow["id"].as_str().expect("workflow id is a string").to_owned();
     assert_eq!(workflow["projectId"], project_id.as_str());
     assert_eq!(workflow["unlockedStage"], 0);
     assert_eq!(workflow["phase"], json!({ "kind": "working", "stageIndex": 0, "completed": 0 }));
@@ -258,14 +238,7 @@ async fn workflow_lifecycle_over_http() {
         test::TestRequest::get().uri("/api/v1/workflows").cookie(admin_cookie()).to_request(),
     )
     .await;
-    assert_eq!(
-        match list.as_array() {
-            Some(value) => value,
-            None => panic!("expected as_array to be present"),
-        }
-        .len(),
-        1
-    );
+    assert_eq!(list.as_array().expect("response body is an array").len(), 1);
 }
 
 #[actix_web::test]
@@ -299,14 +272,7 @@ async fn malformed_requests_use_error_envelope() {
             .to_request(),
     )
     .await;
-    assert_eq!(
-        match prerequisites["prerequisites"].as_array() {
-            Some(value) => value,
-            None => panic!("expected as_array to be present"),
-        }
-        .len(),
-        7
-    );
+    assert_eq!(prerequisites["prerequisites"].as_array().expect("prerequisites response has a task array").len(), 7);
 }
 
 #[actix_web::test]
@@ -322,13 +288,7 @@ async fn preferences_are_patched_per_field_and_validated() {
             .to_request(),
     )
     .await;
-    let uri = format!(
-        "/api/v1/workflows/{}/preferences",
-        match workflow["id"].as_str() {
-            Some(value) => value,
-            None => panic!("expected as_str to be present"),
-        }
-    );
+    let uri = format!("/api/v1/workflows/{}/preferences", workflow["id"].as_str().expect("workflow id is a string"));
 
     let empty: Value =
         test::call_and_read_body_json(&app, test::TestRequest::get().uri(&uri).cookie(admin_cookie()).to_request())
@@ -377,22 +337,15 @@ async fn project_crud_and_project_workflows_over_http() {
     )
     .await;
     assert_eq!(created.status(), StatusCode::CREATED);
-    let location = match match created.headers().get("Location") {
-        Some(value) => value,
-        None => panic!("expected get to be present"),
-    }
-    .to_str()
-    {
-        Ok(value) => value,
-        Err(error) => panic!("expected Location header text to be valid: {error:?}"),
-    }
-    .to_owned();
+    let location = created
+        .headers()
+        .get("Location")
+        .expect("response has a Location header")
+        .to_str()
+        .expect("Location header is text")
+        .to_owned();
     let project: Value = test::read_body_json(created).await;
-    let id = match project["id"].as_str() {
-        Some(value) => value,
-        None => panic!("expected as_str to be present"),
-    }
-    .to_owned();
+    let id = project["id"].as_str().expect("project id is a string").to_owned();
     assert_eq!(location, format!("/api/v1/projects/{id}"));
     assert_eq!(project["name"], "결제 개편");
     let uri = format!("/api/v1/projects/{id}");
@@ -433,26 +386,12 @@ async fn project_crud_and_project_workflows_over_http() {
     .await;
 
     let in_project: Value = test::call_and_read_body_json(&app, get(&workflows_uri)).await;
-    assert_eq!(
-        match in_project.as_array() {
-            Some(value) => value,
-            None => panic!("expected as_array to be present"),
-        }
-        .len(),
-        1
-    );
+    assert_eq!(in_project.as_array().expect("response body is an array").len(), 1);
     assert_eq!(in_project[0]["id"], workflow["id"]);
     let filtered: Value = test::call_and_read_body_json(&app, get(&format!("/api/v1/workflows?projectId={id}"))).await;
     assert_eq!(filtered, in_project);
     let all: Value = test::call_and_read_body_json(&app, get("/api/v1/workflows")).await;
-    assert_eq!(
-        match all.as_array() {
-            Some(value) => value,
-            None => panic!("expected as_array to be present"),
-        }
-        .len(),
-        2
-    );
+    assert_eq!(all.as_array().expect("response body is an array").len(), 2);
 
     let body_project = test::call_service(
         &app,
@@ -472,23 +411,9 @@ async fn project_crud_and_project_workflows_over_http() {
             .await;
     assert_eq!(archived["archived"], true);
     let active: Value = test::call_and_read_body_json(&app, get("/api/v1/projects")).await;
-    assert_eq!(
-        match active.as_array() {
-            Some(value) => value,
-            None => panic!("expected as_array to be present"),
-        }
-        .len(),
-        1
-    );
+    assert_eq!(active.as_array().expect("response body is an array").len(), 1);
     let everything: Value = test::call_and_read_body_json(&app, get("/api/v1/projects?includeArchived=true")).await;
-    assert_eq!(
-        match everything.as_array() {
-            Some(value) => value,
-            None => panic!("expected as_array to be present"),
-        }
-        .len(),
-        2
-    );
+    assert_eq!(everything.as_array().expect("response body is an array").len(), 2);
     let blocked = test::call_service(
         &app,
         test::TestRequest::post().uri(&workflows_uri).set_json(json!({})).cookie(admin_cookie()).to_request(),
@@ -498,10 +423,7 @@ async fn project_crud_and_project_workflows_over_http() {
     let body: Value = test::read_body_json(blocked).await;
     assert_eq!(body["error"]["code"], "conflict");
 
-    let workflow_id = match workflow["id"].as_str() {
-        Some(id) => id,
-        None => panic!("expected workflow id to be a string"),
-    };
+    let workflow_id = workflow["id"].as_str().expect("workflow id is a string");
     let workflow_uri = format!("/api/v1/workflows/{workflow_id}");
     let viewed: Value = test::call_and_read_body_json(&app, get(&workflow_uri)).await;
     assert_eq!(viewed["projectArchived"], true);
@@ -565,21 +487,13 @@ async fn users_and_members_over_http() {
     assert_eq!((kim["email"].as_str(), kim["active"].as_bool()), (Some("kim@example.com"), Some(true)));
     assert_eq!(kim["isAdmin"], false);
     assert!(!kim.to_string().contains("assword"), "{kim}");
-    let kim_id = match kim["id"].as_str() {
-        Some(value) => value,
-        None => panic!("expected as_str to be present"),
-    }
-    .to_owned();
+    let kim_id = kim["id"].as_str().expect("kim id is a string").to_owned();
     let lee: Value = test::call_and_read_body_json(
         &app,
         post_user(json!({ "email": "lee@example.com", "name": "이디자인", "password": PASSWORD })),
     )
     .await;
-    let lee_id = match lee["id"].as_str() {
-        Some(value) => value,
-        None => panic!("expected as_str to be present"),
-    }
-    .to_owned();
+    let lee_id = lee["id"].as_str().expect("lee id is a string").to_owned();
 
     let duplicate =
         test::call_service(&app, post_user(json!({ "email": "KIM@example.com", "name": "x", "password": PASSWORD })))
@@ -615,13 +529,7 @@ async fn users_and_members_over_http() {
             .to_request(),
     )
     .await;
-    let members_uri = format!(
-        "/api/v1/projects/{}/members",
-        match project["id"].as_str() {
-            Some(value) => value,
-            None => panic!("expected as_str to be present"),
-        }
-    );
+    let members_uri = format!("/api/v1/projects/{}/members", project["id"].as_str().expect("project id is a string"));
     let put = |user: &str, role: &str| {
         test::TestRequest::put()
             .uri(&format!("{members_uri}/{user}"))
@@ -635,11 +543,7 @@ async fn users_and_members_over_http() {
     let initial: Value = test::call_and_read_body_json(&app, get(&members_uri)).await;
     assert_eq!(initial[0]["role"], "owner");
     assert_eq!(initial[0]["user"]["email"], ADMIN_EMAIL);
-    let admin_id = match initial[0]["user"]["id"].as_str() {
-        Some(value) => value,
-        None => panic!("expected as_str to be present"),
-    }
-    .to_owned();
+    let admin_id = initial[0]["user"]["id"].as_str().expect("initial user id is a string").to_owned();
     let left = test::call_service(
         &app,
         test::TestRequest::delete().uri(&format!("{members_uri}/{admin_id}")).cookie(admin_cookie()).to_request(),
@@ -650,22 +554,15 @@ async fn users_and_members_over_http() {
     let _: Value = test::call_and_read_body_json(&app, put(&lee_id, "editor")).await;
     let members: Value = test::call_and_read_body_json(&app, get(&members_uri)).await;
     assert_eq!(
-        match members.as_array() {
-            Some(value) => value,
-            None => panic!("expected as_array to be present"),
-        }
-        .iter()
-        .map(|m| (
-            match m["user"]["name"].as_str() {
-                Some(value) => value,
-                None => panic!("expected as_str to be present"),
-            },
-            match m["role"].as_str() {
-                Some(value) => value,
-                None => panic!("expected as_str to be present"),
-            }
-        ))
-        .collect::<Vec<_>>(),
+        members
+            .as_array()
+            .expect("response body is an array")
+            .iter()
+            .map(|m| (
+                m["user"]["name"].as_str().expect("member user name is a string"),
+                m["role"].as_str().expect("member role is a string")
+            ))
+            .collect::<Vec<_>>(),
         vec![("김개발", "owner"), ("이디자이너", "editor")]
     );
 
@@ -686,14 +583,7 @@ async fn users_and_members_over_http() {
 
     let kim_projects: Value =
         test::call_and_read_body_json(&app, get(&format!("/api/v1/users/{kim_id}/projects"))).await;
-    assert_eq!(
-        match kim_projects.as_array() {
-            Some(value) => value,
-            None => panic!("expected as_array to be present"),
-        }
-        .len(),
-        1
-    );
+    assert_eq!(kim_projects.as_array().expect("response body is an array").len(), 1);
     assert_eq!(kim_projects[0]["role"], "owner");
     assert_eq!(kim_projects[0]["project"]["name"], "결제 개편");
 
@@ -704,23 +594,9 @@ async fn users_and_members_over_http() {
     .await;
     assert_eq!(deactivated["active"], false);
     let active: Value = test::call_and_read_body_json(&app, get("/api/v1/users")).await;
-    assert_eq!(
-        match active.as_array() {
-            Some(value) => value,
-            None => panic!("expected as_array to be present"),
-        }
-        .len(),
-        2
-    );
+    assert_eq!(active.as_array().expect("response body is an array").len(), 2);
     let all: Value = test::call_and_read_body_json(&app, get("/api/v1/users?includeInactive=true")).await;
-    assert_eq!(
-        match all.as_array() {
-            Some(value) => value,
-            None => panic!("expected as_array to be present"),
-        }
-        .len(),
-        3
-    );
+    assert_eq!(all.as_array().expect("response body is an array").len(), 3);
     assert_eq!(test::call_service(&app, put(&lee_id, "viewer")).await.status(), StatusCode::CONFLICT);
     assert_eq!(test::call_service(&app, get("/api/v1/users/nope")).await.status(), StatusCode::NOT_FOUND);
 }
@@ -808,14 +684,7 @@ async fn first_visitor_sets_up_the_admin_then_setup_closes() {
         test::TestRequest::get().uri("/api/v1/users?includeInactive=true").cookie(cookie).to_request(),
     )
     .await;
-    assert_eq!(
-        match users.as_array() {
-            Some(value) => value,
-            None => panic!("expected as_array to be present"),
-        }
-        .len(),
-        1
-    );
+    assert_eq!(users.as_array().expect("response body is an array").len(), 1);
 }
 
 #[actix_web::test]
@@ -841,10 +710,8 @@ async fn login_logout_and_password_change_over_http() {
     let ok = test::call_service(&app, post("/api/v1/auth/login", login.clone()).to_request()).await;
     assert_eq!(ok.status(), StatusCode::OK);
     let first = set_cookie(&ok).expect("세션 쿠키");
-    let other = match set_cookie(&test::call_service(&app, post("/api/v1/auth/login", login).to_request()).await) {
-        Some(value) => value,
-        None => panic!("expected set_cookie to be present"),
-    };
+    let other =
+        set_cookie(&test::call_service(&app, post("/api/v1/auth/login", login).to_request()).await).expect("세션 쿠키");
     assert_ne!(first.value(), other.value());
     assert_eq!(test::call_service(&app, projects(&first)).await.status(), StatusCode::OK);
 
@@ -899,11 +766,7 @@ async fn only_admins_manage_users_over_http() {
             .to_request(),
     )
     .await;
-    let kim_id = match kim["id"].as_str() {
-        Some(value) => value,
-        None => panic!("expected as_str to be present"),
-    }
-    .to_owned();
+    let kim_id = kim["id"].as_str().expect("kim id is a string").to_owned();
     let login = |password: &str| {
         test::TestRequest::post()
             .uri("/api/v1/auth/login")
@@ -949,13 +812,7 @@ async fn only_admins_manage_users_over_http() {
         test::TestRequest::get().uri("/api/v1/users").cookie(admin_cookie()).to_request(),
     )
     .await;
-    let admin_uri = format!(
-        "/api/v1/users/{}",
-        match admins[0]["id"].as_str() {
-            Some(value) => value,
-            None => panic!("expected as_str to be present"),
-        }
-    );
+    let admin_uri = format!("/api/v1/users/{}", admins[0]["id"].as_str().expect("administrator id is a string"));
     let patch =
         |uri: &str, body: Value| test::TestRequest::patch().uri(uri).set_json(body).cookie(admin_cookie()).to_request();
     let last = test::call_service(&app, patch(&admin_uri, json!({ "isAdmin": false }))).await;
@@ -982,24 +839,12 @@ async fn commands_record_the_actor_and_sessions_slide() {
     .await;
     save_document!(
         app,
-        format!(
-            "/api/v1/workflows/{}",
-            match workflow["id"].as_str() {
-                Some(value) => value,
-                None => panic!("expected as_str to be present"),
-            }
-        ),
+        format!("/api/v1/workflows/{}", workflow["id"].as_str().expect("workflow id is a string")),
         "goals",
         admin_cookie()
     );
     let command = test::TestRequest::post()
-        .uri(&format!(
-            "/api/v1/workflows/{}/commands",
-            match workflow["id"].as_str() {
-                Some(value) => value,
-                None => panic!("expected as_str to be present"),
-            }
-        ))
+        .uri(&format!("/api/v1/workflows/{}/commands", workflow["id"].as_str().expect("workflow id is a string")))
         .set_json(json!({ "command": { "type": "completeTask", "taskId": "goals" } }))
         .cookie(admin_cookie())
         .to_request();
@@ -1007,19 +852,9 @@ async fn commands_record_the_actor_and_sessions_slide() {
     assert_eq!(done.status(), StatusCode::OK);
     assert!(set_cookie(&done).is_none());
 
-    let admin_id = match services.users.list(true).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected list to succeed: {error:?}"),
-    }[0]
-    .id
-    .clone();
-    let actors: Vec<_> = match services.store.events.lock() {
-        Ok(value) => value,
-        Err(error) => panic!("expected lock to succeed: {error:?}"),
-    }
-    .iter()
-    .map(|event| event.actor.clone())
-    .collect();
+    let admin_id = services.users.list(true).await.expect("users load")[0].id.clone();
+    let actors: Vec<_> =
+        services.store.events.lock().expect("memory events lock").iter().map(|event| event.actor.clone()).collect();
     assert_eq!(actors, vec![admin_id.clone(), admin_id]);
 
     services.clock.advance(2 * 60 * 60 * 1000);
@@ -1051,10 +886,7 @@ macro_rules! member {
                 .to_request(),
         )
         .await;
-        (match created["id"].as_str() {
-            Some(id) => id,
-            None => panic!("expected created id to be a string"),
-        }.to_owned(), set_cookie(&login).expect("세션 쿠키"))
+        (created["id"].as_str().expect("created id is a string").to_owned(), set_cookie(&login).expect("세션 쿠키"))
     }};
 }
 
@@ -1085,13 +917,7 @@ async fn project_roles_decide_what_each_member_can_do() {
             "assignments.manage"
         ])
     );
-    let project_uri = format!(
-        "/api/v1/projects/{}",
-        match project["id"].as_str() {
-            Some(value) => value,
-            None => panic!("expected as_str to be present"),
-        }
-    );
+    let project_uri = format!("/api/v1/projects/{}", project["id"].as_str().expect("project id is a string"));
     let member_uri = |user: &str| format!("{project_uri}/members/{user}");
     for (user, role) in [(&editor_id, "editor"), (&viewer_id, "viewer")] {
         let put = test::TestRequest::put().uri(&member_uri(user)).set_json(json!({ "role": role }));
@@ -1102,14 +928,7 @@ async fn project_roles_decide_what_each_member_can_do() {
         as_user(test::TestRequest::get().uri(&format!("{project_uri}/members")), &viewer),
     )
     .await;
-    assert_eq!(
-        match members.as_array() {
-            Some(value) => value,
-            None => panic!("expected as_array to be present"),
-        }
-        .len(),
-        3
-    );
+    assert_eq!(members.as_array().expect("response body is an array").len(), 3);
     assert_eq!(members[0]["user"]["id"], owner_id.as_str());
 
     let seen = |cookie: &Cookie<'static>| as_user(test::TestRequest::get().uri(&project_uri), cookie);
@@ -1130,13 +949,7 @@ async fn project_roles_decide_what_each_member_can_do() {
     )
     .await;
     assert_eq!(started["role"], "editor");
-    let workflow_uri = format!(
-        "/api/v1/workflows/{}",
-        match started["id"].as_str() {
-            Some(value) => value,
-            None => panic!("expected as_str to be present"),
-        }
-    );
+    let workflow_uri = format!("/api/v1/workflows/{}", started["id"].as_str().expect("started id is a string"));
     let complete = || {
         test::TestRequest::post()
             .uri(&format!("{workflow_uri}/commands"))
@@ -1192,10 +1005,7 @@ async fn project_roles_decide_what_each_member_can_do() {
         test::TestRequest::get().uri(&workflow_uri),
         test::TestRequest::get().uri(&format!(
             "/api/v1/search/records?q=kpi&workflowId={}",
-            match started["id"].as_str() {
-                Some(value) => value,
-                None => panic!("expected as_str to be present"),
-            }
+            started["id"].as_str().expect("started id is a string")
         )),
         complete(),
         test::TestRequest::delete().uri(&project_uri),
@@ -1241,13 +1051,7 @@ async fn assignments_decide_who_runs_each_task_and_stage() {
         as_user(test::TestRequest::post().uri("/api/v1/projects").set_json(json!({ "name": "결제 개편" })), &owner),
     )
     .await;
-    let project_uri = format!(
-        "/api/v1/projects/{}",
-        match project["id"].as_str() {
-            Some(value) => value,
-            None => panic!("expected as_str to be present"),
-        }
-    );
+    let project_uri = format!("/api/v1/projects/{}", project["id"].as_str().expect("project id is a string"));
     for (user, role) in [(&editor_id, "editor"), (&other_id, "editor"), (&viewer_id, "viewer")] {
         let put =
             test::TestRequest::put().uri(&format!("{project_uri}/members/{user}")).set_json(json!({ "role": role }));
@@ -1261,13 +1065,7 @@ async fn assignments_decide_who_runs_each_task_and_stage() {
     assert_eq!(started["assignments"], json!({ "version": 0, "stages": [], "tasks": [] }));
     assert_eq!(started["authority"]["tasks"]["goals"], "open");
     assert_eq!(started["authority"]["stages"]["planning"], "open");
-    let workflow_uri = format!(
-        "/api/v1/workflows/{}",
-        match started["id"].as_str() {
-            Some(value) => value,
-            None => panic!("expected as_str to be present"),
-        }
-    );
+    let workflow_uri = format!("/api/v1/workflows/{}", started["id"].as_str().expect("started id is a string"));
     let assignments_uri = format!("{workflow_uri}/assignments");
     let get = |uri: &str| test::TestRequest::get().uri(uri);
     let put = |body: Value| test::TestRequest::put().uri(&assignments_uri).set_json(body);
@@ -1349,10 +1147,7 @@ async fn assignments_decide_who_runs_each_task_and_stage() {
 
     let work = |cookie: &Cookie<'static>| as_user(get("/api/v1/me/work"), cookie);
     let for_editor: Value = test::call_and_read_body_json(&app, work(&editor)).await;
-    let items = match for_editor["items"].as_array() {
-        Some(value) => value,
-        None => panic!("expected as_array to be present"),
-    };
+    let items = for_editor["items"].as_array().expect("work response has an items array");
     assert_eq!(items.len(), 6, "{for_editor}");
     assert_eq!(
         items[0],
@@ -1372,28 +1167,14 @@ async fn assignments_decide_who_runs_each_task_and_stage() {
         })
     );
     let for_other: Value = test::call_and_read_body_json(&app, work(&other)).await;
-    assert_eq!(
-        match for_other["items"].as_array() {
-            Some(value) => value,
-            None => panic!("expected as_array to be present"),
-        }
-        .len(),
-        1
-    );
+    assert_eq!(for_other["items"].as_array().expect("work response has an items array").len(), 1);
     let mine = &for_other["items"][0];
     assert_eq!(
         (mine["group"].as_str(), mine["taskId"].as_str(), &mine["wait"], mine["rework"].as_bool()),
         (Some("ready"), Some("goals"), &Value::Null, Some(true))
     );
     let for_owner: Value = test::call_and_read_body_json(&app, work(&owner)).await;
-    assert_eq!(
-        match for_owner["items"].as_array() {
-            Some(value) => value,
-            None => panic!("expected as_array to be present"),
-        }
-        .len(),
-        1
-    );
+    assert_eq!(for_owner["items"].as_array().expect("work response has an items array").len(), 1);
     assert_eq!(
         (for_owner["items"][0]["kind"].as_str(), for_owner["items"][0]["group"].as_str()),
         (Some("approval"), Some("waiting"))
@@ -1442,13 +1223,7 @@ async fn documents_and_file_evidence_enforce_server_gates_access_and_conflicts()
             .to_request(),
     )
     .await;
-    let uri = format!(
-        "/api/v1/workflows/{}",
-        match workflow["id"].as_str() {
-            Some(value) => value,
-            None => panic!("expected as_str to be present"),
-        }
-    );
+    let uri = format!("/api/v1/workflows/{}", workflow["id"].as_str().expect("workflow id is a string"));
     let post = |command: Value, version: u64, cookie: Cookie<'static>| {
         test::TestRequest::post()
             .uri(&format!("{uri}/commands"))
@@ -1471,11 +1246,11 @@ async fn documents_and_file_evidence_enforce_server_gates_access_and_conflicts()
     let content = evidence["base64"].clone();
     let digest = saved["workflow"]["records"]["goals"]["evidence"][0]["digest"].clone();
     let mut evidence = evidence;
-    evidence.as_object_mut().unwrap().remove("base64");
+    evidence.as_object_mut().expect("evidence is a JSON object").remove("base64");
     evidence["digest"] = digest.clone();
     assert_eq!(saved["workflow"]["records"]["goals"]["evidence"][0], evidence);
     assert_eq!(saved["events"][0]["record"]["evidence"][0], evidence);
-    let file_uri = format!("{uri}/files/{}", digest.as_str().unwrap());
+    let file_uri = format!("{uri}/files/{}", digest.as_str().expect("evidence digest is a string"));
     let download = |uri: &str, cookie: Cookie<'static>| test::TestRequest::get().uri(uri).cookie(cookie).to_request();
     let file: Value = test::call_and_read_body_json(&app, download(&file_uri, viewer.clone())).await;
     assert_eq!(file, json!({"digest":digest,"size":75000,"base64":content}));
@@ -1549,17 +1324,14 @@ async fn documents_and_file_evidence_enforce_server_gates_access_and_conflicts()
     let removed: Value = test::call_and_read_body_json(&app, post(remove, 5, admin_cookie())).await;
     assert_eq!(removed["workflow"]["records"]["goals"]["evidence"], json!([]));
     assert_eq!(removed["workflow"]["records"]["goals"]["document"]["reviewStatus"], "pending");
-    let events = match services.store.events.lock() {
-        Ok(value) => value,
-        Err(error) => panic!("expected lock to succeed: {error:?}"),
-    };
-    let snapshot = match events.iter().find_map(|event| match &event.event {
-        process_flow_domain::workflow::Event::TaskCompleted { record, .. } => Some(record),
-        _ => None,
-    }) {
-        Some(value) => value,
-        None => panic!("expected find_map to be present"),
-    };
+    let events = services.store.events.lock().expect("memory events lock");
+    let snapshot = events
+        .iter()
+        .find_map(|event| match &event.event {
+            process_flow_domain::workflow::Event::TaskCompleted { record, .. } => Some(record),
+            _ => None,
+        })
+        .expect("task completion event is recorded");
     let Some(process_flow_domain::workflow::Evidence::File(file)) =
         snapshot.evidence.as_ref().and_then(|items| items.first())
     else {

@@ -77,10 +77,7 @@ mod tests {
     use super::*;
 
     fn project() -> Project {
-        match Project::create("p1".into(), "  결제 개편  ", None) {
-            Ok(value) => value,
-            Err(error) => panic!("expected Project::create to succeed: {error:?}"),
-        }
+        Project::create("p1".into(), "  결제 개편  ", None).expect("project input is valid")
     }
 
     #[test]
@@ -98,38 +95,24 @@ mod tests {
     #[test]
     fn apply_bumps_version_only_when_changed() {
         let p = project();
+        assert_eq!(p.apply(&ProjectPatch::default()).expect("project patch is valid"), None);
         assert_eq!(
-            match p.apply(&ProjectPatch::default()) {
-                Ok(value) => value,
-                Err(error) => panic!("expected apply to succeed: {error:?}"),
-            },
-            None
-        );
-        assert_eq!(
-            match p.apply(&ProjectPatch { name: Some(" 결제 개편 ".into()), ..Default::default() }) {
-                Ok(value) => value,
-                Err(error) => panic!("expected apply to succeed: {error:?}"),
-            },
+            p.apply(&ProjectPatch { name: Some(" 결제 개편 ".into()), ..Default::default() })
+                .expect("project patch is valid"),
             None
         );
 
-        let renamed = match match p.apply(&ProjectPatch { name: Some("새 이름".into()), ..Default::default() }) {
-            Ok(value) => value,
-            Err(error) => panic!("expected apply to succeed: {error:?}"),
-        } {
-            Some(value) => value,
-            None => panic!("expected returned value to be present"),
-        };
+        let renamed = p
+            .apply(&ProjectPatch { name: Some("새 이름".into()), ..Default::default() })
+            .expect("project patch is valid")
+            .expect("project patch changes the project");
         assert_eq!(renamed.name, "새 이름");
         assert_eq!(renamed.version, 1);
 
-        let archived = match match renamed.apply(&ProjectPatch { archived: Some(true), ..Default::default() }) {
-            Ok(value) => value,
-            Err(error) => panic!("expected apply to succeed: {error:?}"),
-        } {
-            Some(value) => value,
-            None => panic!("expected returned value to be present"),
-        };
+        let archived = renamed
+            .apply(&ProjectPatch { archived: Some(true), ..Default::default() })
+            .expect("project patch is valid")
+            .expect("project patch changes the project");
         assert!(archived.archived);
         assert_eq!(archived.version, 2);
 

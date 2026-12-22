@@ -100,7 +100,7 @@ pub fn in_memory_services() -> InMemoryServices {
 
 impl InMemoryServices {
     pub async fn index_pending(&self) {
-        match process_flow_runtime::indexing::sync_search_jobs(
+        process_flow_runtime::indexing::sync_search_jobs(
             self.store.as_ref(),
             self.store.as_ref(),
             self.store.as_ref(),
@@ -108,9 +108,6 @@ impl InMemoryServices {
             self.clock.as_ref(),
         )
         .await
-        {
-            Ok(value) => value,
-            Err(error) => panic!("expected process_flow_runtime::indexing::sync_search_jobs to succeed: {error:?}"),
-        };
+        .expect("search jobs synchronize");
     }
 }

@@ -319,10 +319,7 @@ mod tests {
         let mut assignments = sample();
         assignments.stages.insert("design".into(), StageAssignment::default());
         assignments.tasks.insert("wireframes".into(), BTreeSet::new());
-        let cleaned = match assignments.validated(&process) {
-            Ok(value) => value,
-            Err(error) => panic!("expected validated to succeed: {error:?}"),
-        };
+        let cleaned = assignments.validated(&process).expect("assignments are valid");
         assert_eq!(cleaned, sample());
 
         let mut unknown_stage = sample();
@@ -340,23 +337,14 @@ mod tests {
         let assignments = sample();
         assert_eq!(assignments.without(&"zed".into(), false), None);
 
-        let no_cho = match assignments.without(&"cho".into(), false) {
-            Some(value) => value,
-            None => panic!("expected assignment removal to change assignments"),
-        };
+        let no_cho = assignments.without(&"cho".into(), false).expect("assignment removal changes assignments");
         assert!(no_cho.tasks.is_empty());
         assert_eq!(no_cho.version, 4);
-        let no_dan = match assignments.without(&"dan".into(), false) {
-            Some(value) => value,
-            None => panic!("expected assignment removal to change assignments"),
-        };
+        let no_dan = assignments.without(&"dan".into(), false).expect("assignment removal changes assignments");
         assert!(no_dan.stages[&StageId::from("planning")].consulted.is_empty());
 
         assert_eq!(assignments.without(&"dan".into(), true), None);
-        let no_ann = match assignments.without(&"ann".into(), true) {
-            Some(value) => value,
-            None => panic!("expected assignment removal to change assignments"),
-        };
+        let no_ann = assignments.without(&"ann".into(), true).expect("assignment removal changes assignments");
         assert_eq!(no_ann.accountable_for(&"planning".into()), None);
         assert_eq!(no_ann.stages[&StageId::from("planning")].responsible, users(&["bob"]));
     }

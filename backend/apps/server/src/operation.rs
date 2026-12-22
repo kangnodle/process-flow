@@ -21,8 +21,11 @@ mod tests {
 
     #[test]
     fn routes_server_and_rebuild_commands() {
-        assert_eq!(Operation::parse(Vec::<String>::new()).unwrap(), Operation::Serve);
-        assert_eq!(Operation::parse(["--rebuild-search".to_owned()]).unwrap(), Operation::RebuildSearch);
+        assert_eq!(Operation::parse(Vec::<String>::new()).expect("arguments are valid"), Operation::Serve);
+        assert_eq!(
+            Operation::parse(["--rebuild-search".to_owned()]).expect("arguments are valid"),
+            Operation::RebuildSearch
+        );
     }
 
     #[test]

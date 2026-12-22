@@ -54,14 +54,8 @@ mod tests {
     #[tokio::test]
     async fn passwords_are_salted_and_verified() {
         let hasher = Argon2Hasher;
-        let first = match hasher.hash("password1").await {
-            Ok(value) => value,
-            Err(error) => panic!("expected hash to succeed: {error:?}"),
-        };
-        let second = match hasher.hash("password1").await {
-            Ok(value) => value,
-            Err(error) => panic!("expected hash to succeed: {error:?}"),
-        };
+        let first = hasher.hash("password1").await.expect("password hashing completes");
+        let second = hasher.hash("password1").await.expect("password hashing completes");
         assert!(first.starts_with("$argon2id$"), "{first}");
         assert_ne!(first, second);
         assert_eq!(hasher.verify("password1", &first).await, Ok(true));

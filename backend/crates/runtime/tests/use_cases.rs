@@ -11,31 +11,23 @@ fn standard_id() -> ProcessId {
 
 async fn services() -> InMemoryServices {
     let services = in_memory_services();
-    match services.processes.install(standard_spec()).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected install to succeed: {error:?}"),
-    };
-    match services.projects.create_unowned("테스트 프로젝트", None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected create_unowned to succeed: {error:?}"),
-    };
+    services.processes.install(standard_spec()).await.expect("standard process is installed");
+    services.projects.create_unowned("테스트 프로젝트", None).await.expect("project is created");
     services
 }
 
 async fn test_project(services: &InMemoryServices) -> ProjectId {
-    let projects = match services.projects.list(&admin_actor(), true).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected list to succeed: {error:?}"),
-    };
+    let projects = services.projects.list(&admin_actor(), true).await.expect("projects load");
     projects[0].project.id.clone()
 }
 
 async fn start(services: &InMemoryServices, name: Option<&str>) -> (Workflow, process_flow_domain::process::Process) {
     let project = test_project(services).await;
-    let open = match services.workflows.start(&admin_actor(), &project, &standard_id(), name.map(Into::into)).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected start to succeed: {error:?}"),
-    };
+    let open = services
+        .workflows
+        .start(&admin_actor(), &project, &standard_id(), name.map(Into::into))
+        .await
+        .expect("workflow starts");
     seed_documents(services, &open.workflow.id).await;
     (open.workflow, open.process)
 }
@@ -43,13 +35,10 @@ async fn start(services: &InMemoryServices, name: Option<&str>) -> (Workflow, pr
 async fn seed_documents(services: &InMemoryServices, id: &process_flow_domain::WorkflowId) {
     use process_flow_application::ports::WorkflowRepository;
     use process_flow_domain::workflow::{TaskDocument, TaskRecord, task_form};
-    let mut workflow = match match WorkflowRepository::find(services.store.as_ref(), id).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected WorkflowRepository::find to succeed: {error:?}"),
-    } {
-        Some(value) => value,
-        None => panic!("expected returned value to be present"),
-    };
+    let mut workflow = WorkflowRepository::find(services.store.as_ref(), id)
+        .await
+        .expect("workflow lookup completes")
+        .expect("workflow is stored");
     for task in standard_process().tasks() {
         workflow.state.records.insert(
             task.id.clone(),
@@ -66,10 +55,9 @@ async fn seed_documents(services: &InMemoryServices, id: &process_flow_domain::W
             },
         );
     }
-    match WorkflowRepository::update(services.store.as_ref(), &workflow, workflow.version, &[], &[]).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected WorkflowRepository::update to succeed: {error:?}"),
-    };
+    WorkflowRepository::update(services.store.as_ref(), &workflow, workflow.version, &[], &[])
+        .await
+        .expect("workflow update is saved");
 }
 
 #[tokio::test]
@@ -77,52 +65,30 @@ async fn completing_planning_waits_for_approval_then_unlocks_design() {
     let services = services().await;
     let (workflow, process) = start(&services, Some("데모")).await;
 
-    let planning: Vec<TaskId> = match process.stage(0) {
-        Ok(value) => value,
-        Err(error) => panic!("expected stage to succeed: {error:?}"),
-    }
-    .tasks
-    .iter()
-    .map(|t| t.id.clone())
-    .collect();
+    let planning: Vec<TaskId> =
+        process.stage(0).expect("stage exists in the process").tasks.iter().map(|t| t.id.clone()).collect();
     let mut last = None;
     for task_id in planning {
         last = Some(
-            match services
+            services
                 .workflows
                 .execute(&admin_actor(), &workflow.id, Command::CompleteTask { task_id }, None)
                 .await
-            {
-                Ok(value) => value,
-                Err(error) => panic!("expected execute to succeed: {error:?}"),
-            },
+                .expect("workflow command is accepted"),
         );
     }
-    let last = match last {
-        Some(value) => value,
-        None => panic!("expected last to be present"),
-    };
+    let last = last.expect("planning has at least one task");
     assert_eq!(last.workflow.state.phase, Phase::AwaitingApproval { stage_index: 0 });
     assert_eq!(last.workflow.version, 7);
 
-    let approved = match services
+    let approved = services
         .workflows
         .execute(&admin_actor(), &workflow.id, Command::ApproveStage { stage_index: 0 }, Some(7))
         .await
-    {
-        Ok(value) => value,
-        Err(error) => panic!("expected execute to succeed: {error:?}"),
-    };
+        .expect("workflow command is accepted");
     assert_eq!(approved.workflow.state.phase, Phase::Working { stage_index: 1, completed: 0 });
     assert_eq!(approved.events, vec![Event::StageApproved { stage_index: 0 }]);
-    assert_eq!(
-        match services.store.events.lock() {
-            Ok(value) => value,
-            Err(error) => panic!("expected lock to succeed: {error:?}"),
-        }
-        .len(),
-        8
-    );
+    assert_eq!(services.store.events.lock().expect("memory events lock").len(), 8);
 }
 
 #[tokio::test]
@@ -142,14 +108,11 @@ async fn rule_violation_and_stale_version_are_reported() {
         .await;
     assert!(matches!(skipped, Err(ApplicationError::Rule(RuleViolation::OutOfOrder { .. }))));
 
-    match services
+    services
         .workflows
         .execute(&admin_actor(), &workflow.id, Command::CompleteTask { task_id: "goals".into() }, Some(0))
         .await
-    {
-        Ok(value) => value,
-        Err(error) => panic!("expected execute to succeed: {error:?}"),
-    };
+        .expect("workflow command is accepted");
     let stale = services
         .workflows
         .execute(&admin_actor(), &workflow.id, Command::ReopenTask { task_id: "goals".into() }, Some(0))
@@ -161,7 +124,12 @@ async fn rule_violation_and_stale_version_are_reported() {
 async fn saved_changes_hide_previous_search_text_before_reindexing() {
     let services = services().await;
     let project = test_project(&services).await;
-    let workflow = services.workflows.start(&admin_actor(), &project, &standard_id(), None).await.unwrap().workflow;
+    let workflow = services
+        .workflows
+        .start(&admin_actor(), &project, &standard_id(), None)
+        .await
+        .expect("workflow starts")
+        .workflow;
     let note = |text: &str| Command::UpdateRecord {
         task_id: "goals".into(),
         link: None,
@@ -169,15 +137,24 @@ async fn saved_changes_hide_previous_search_text_before_reindexing() {
         document: None,
         evidence: None,
     };
-    services.workflows.execute(&admin_actor(), &workflow.id, note("kpi original"), None).await.unwrap();
+    services
+        .workflows
+        .execute(&admin_actor(), &workflow.id, note("kpi original"), None)
+        .await
+        .expect("workflow command is accepted");
     services.index_pending().await;
-    let before = services.search.search(&admin_actor(), "kpi", Some(&workflow.id), 5).await.unwrap();
+    let before = services.search.search(&admin_actor(), "kpi", Some(&workflow.id), 5).await.expect("search completes");
     assert_eq!(before[0].text, "kpi original");
-    services.workflows.execute(&admin_actor(), &workflow.id, note("new objective"), None).await.unwrap();
-    let during = services.search.search(&admin_actor(), "kpi", Some(&workflow.id), 5).await.unwrap();
+    services
+        .workflows
+        .execute(&admin_actor(), &workflow.id, note("new objective"), None)
+        .await
+        .expect("workflow command is accepted");
+    let during = services.search.search(&admin_actor(), "kpi", Some(&workflow.id), 5).await.expect("search completes");
     assert!(during.is_empty());
     services.index_pending().await;
-    let after = services.search.search(&admin_actor(), "objective", Some(&workflow.id), 5).await.unwrap();
+    let after =
+        services.search.search(&admin_actor(), "objective", Some(&workflow.id), 5).await.expect("search completes");
     assert_eq!(after[0].text, "new objective");
 }
 
@@ -185,11 +162,12 @@ async fn saved_changes_hide_previous_search_text_before_reindexing() {
 async fn records_are_indexed_and_searchable() {
     let services = services().await;
     let project = test_project(&services).await;
-    let workflow = match services.workflows.start(&admin_actor(), &project, &standard_id(), None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected start to succeed: {error:?}"),
-    }
-    .workflow;
+    let workflow = services
+        .workflows
+        .start(&admin_actor(), &project, &standard_id(), None)
+        .await
+        .expect("workflow starts")
+        .workflow;
     let note = |task: &str, text: &str| Command::UpdateRecord {
         task_id: task.into(),
         link: None,
@@ -198,49 +176,40 @@ async fn records_are_indexed_and_searchable() {
         evidence: None,
     };
 
-    match services.workflows.execute(&admin_actor(), &workflow.id, note("goals", "kpi kpi kpi"), None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected execute to succeed: {error:?}"),
-    };
-    match services
+    services
+        .workflows
+        .execute(&admin_actor(), &workflow.id, note("goals", "kpi kpi kpi"), None)
+        .await
+        .expect("workflow command is accepted");
+    services
         .workflows
         .execute(&admin_actor(), &workflow.id, note("constraints", "zzz wireframe sketch"), None)
         .await
-    {
-        Ok(value) => value,
-        Err(error) => panic!("expected execute to succeed: {error:?}"),
-    };
+        .expect("workflow command is accepted");
 
     services.index_pending().await;
-    let hits = match services.search.search(&admin_actor(), "kpi", Some(&workflow.id), 5).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected search to succeed: {error:?}"),
-    };
+    let hits = services.search.search(&admin_actor(), "kpi", Some(&workflow.id), 5).await.expect("search completes");
     assert_eq!(hits.first().map(|h| h.task_id.as_str()), Some("goals"));
 
-    match services.workflows.execute(&admin_actor(), &workflow.id, note("goals", ""), None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected execute to succeed: {error:?}"),
-    };
+    services
+        .workflows
+        .execute(&admin_actor(), &workflow.id, note("goals", ""), None)
+        .await
+        .expect("workflow command is accepted");
     services.index_pending().await;
-    let hits = match services.search.search(&admin_actor(), "kpi", Some(&workflow.id), 5).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected search to succeed: {error:?}"),
-    };
+    let hits = services.search.search(&admin_actor(), "kpi", Some(&workflow.id), 5).await.expect("search completes");
     assert!(hits.iter().all(|h| h.task_id.as_str() != "goals"));
 }
 
 #[tokio::test]
 async fn prerequisites_validate_task() {
     let services = in_memory_services();
-    match services.processes.install(standard_spec()).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected install to succeed: {error:?}"),
-    };
-    let before = match services.processes.prerequisites(&standard_id(), &"dev-environment".into()).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected prerequisites to succeed: {error:?}"),
-    };
+    services.processes.install(standard_spec()).await.expect("standard process is installed");
+    let before = services
+        .processes
+        .prerequisites(&standard_id(), &"dev-environment".into())
+        .await
+        .expect("task prerequisites load");
     assert_eq!(before.len(), 13);
     let missing = services.processes.prerequisites(&standard_id(), &"nope".into()).await;
     assert!(matches!(missing, Err(ApplicationError::NotFound { .. })));
@@ -250,17 +219,13 @@ async fn prerequisites_validate_task() {
 async fn rework_rewinds_and_requires_a_reason() {
     let services = services().await;
     let (workflow, process) = start(&services, None).await;
-    for task in &match process.stage(0) {
-        Ok(value) => value,
-        Err(error) => panic!("expected stage to succeed: {error:?}"),
-    }
-    .tasks[..3]
-    {
+    for task in &process.stage(0).expect("stage exists in the process").tasks[..3] {
         let command = Command::CompleteTask { task_id: task.id.clone() };
-        match services.workflows.execute(&admin_actor(), &workflow.id, command, None).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected execute to succeed: {error:?}"),
-        };
+        services
+            .workflows
+            .execute(&admin_actor(), &workflow.id, command, None)
+            .await
+            .expect("workflow command is accepted");
     }
 
     let empty = Command::RequestRework { task_id: "goals".into(), reason: " ".into() };
@@ -268,70 +233,42 @@ async fn rework_rewinds_and_requires_a_reason() {
     assert!(matches!(rejected, Err(ApplicationError::Rule(RuleViolation::ReworkReasonRequired))));
 
     let request = Command::RequestRework { task_id: "user-research".into(), reason: "인터뷰 대상 누락".into() };
-    let outcome = match services.workflows.execute(&admin_actor(), &workflow.id, request, None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected execute to succeed: {error:?}"),
-    };
+    let outcome = services
+        .workflows
+        .execute(&admin_actor(), &workflow.id, request, None)
+        .await
+        .expect("workflow command is accepted");
     assert_eq!(outcome.workflow.state.phase, Phase::Working { stage_index: 0, completed: 1 });
     assert_eq!(outcome.workflow.state.rework.as_ref().map(|r| r.until_number), Some(4));
-    let reloaded = match services.workflows.get(&admin_actor(), &workflow.id).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected get to succeed: {error:?}"),
-    }
-    .workflow;
+    let reloaded = services.workflows.get(&admin_actor(), &workflow.id).await.expect("workflow loads").workflow;
     assert_eq!(reloaded.state, outcome.workflow.state);
 }
 
 #[tokio::test]
 async fn projects_are_created_updated_and_archived() {
     let empty = in_memory_services();
-    assert!(
-        match empty.projects.list(&admin_actor(), true).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected list to succeed: {error:?}"),
-        }
-        .is_empty()
-    );
+    assert!(empty.projects.list(&admin_actor(), true).await.expect("projects load").is_empty());
 
     let services = services().await;
-    assert_eq!(
-        match services.projects.list(&admin_actor(), false).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected list to succeed: {error:?}"),
-        }
-        .len(),
-        1
-    );
+    assert_eq!(services.projects.list(&admin_actor(), false).await.expect("projects load").len(), 1);
 
     let invalid = services.projects.create_unowned("  ", None).await;
     assert!(matches!(invalid, Err(ApplicationError::Invalid(_))), "{invalid:?}");
 
-    let project = match services.projects.create_unowned(" 결제 개편 ", Some("2분기")).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected create_unowned to succeed: {error:?}"),
-    };
+    let project = services.projects.create_unowned(" 결제 개편 ", Some("2분기")).await.expect("project is created");
     assert_eq!(project.name, "결제 개편");
-    assert_eq!(
-        match services.projects.get(&admin_actor(), &project.id).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected get to succeed: {error:?}"),
-        }
-        .project,
-        project
-    );
+    assert_eq!(services.projects.get(&admin_actor(), &project.id).await.expect("project loads").project, project);
 
     let rename = ProjectPatch { name: Some("결제 2.0".into()), ..Default::default() };
-    let renamed = match services.projects.update(&admin_actor(), &project.id, &rename, Some(0)).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected update to succeed: {error:?}"),
-    }
-    .project;
+    let renamed = services
+        .projects
+        .update(&admin_actor(), &project.id, &rename, Some(0))
+        .await
+        .expect("project is updated")
+        .project;
     assert_eq!((renamed.name.as_str(), renamed.version), ("결제 2.0", 1));
-    let same = match services.projects.update(&admin_actor(), &project.id, &rename, None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected update to succeed: {error:?}"),
-    }
-    .project;
+    let same =
+        services.projects.update(&admin_actor(), &project.id, &rename, None).await.expect("project is updated").project;
     assert_eq!(same.version, 1);
     let stale = services.projects.update(&admin_actor(), &project.id, &rename, Some(0)).await;
     assert!(matches!(stale, Err(ApplicationError::VersionConflict { expected: 0 })), "{stale:?}");
@@ -340,46 +277,31 @@ async fn projects_are_created_updated_and_archived() {
         services.projects.delete_archived(&admin_actor(), &project.id, renamed.version).await,
         Err(ApplicationError::Conflict(_))
     ));
-    let archived = match services.projects.archive(&admin_actor(), &project.id).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected archive to succeed: {error:?}"),
-    }
-    .project;
+    let archived =
+        services.projects.archive(&admin_actor(), &project.id).await.expect("project archive state changes").project;
     assert!(archived.archived);
-    assert_eq!(
-        match services.projects.list(&admin_actor(), false).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected list to succeed: {error:?}"),
-        }
-        .len(),
-        1
-    );
-    assert_eq!(
-        match services.projects.list(&admin_actor(), true).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected list to succeed: {error:?}"),
-        }
-        .len(),
-        2
-    );
+    assert_eq!(services.projects.list(&admin_actor(), false).await.expect("projects load").len(), 1);
+    assert_eq!(services.projects.list(&admin_actor(), true).await.expect("projects load").len(), 2);
     assert!(matches!(
         services.projects.delete_archived(&admin_actor(), &project.id, renamed.version).await,
         Err(ApplicationError::VersionConflict { .. })
     ));
-    match services.projects.delete_archived(&admin_actor(), &project.id, archived.version).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected delete_archived to succeed: {error:?}"),
-    };
+    services
+        .projects
+        .delete_archived(&admin_actor(), &project.id, archived.version)
+        .await
+        .expect("archived project is deleted");
     assert!(services.projects.get(&admin_actor(), &project.id).await.is_err());
 
     let first = test_project(&services).await;
     assert!(
-        match services.projects.archive(&admin_actor(), &first).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected archive to succeed: {error:?}"),
-        }
-        .project
-        .archived
+        services
+            .projects
+            .archive(&admin_actor(), &first)
+            .await
+            .expect("project archive state changes")
+            .project
+            .archived
     );
     let missing = services.projects.get(&admin_actor(), &"nope".into()).await;
     assert!(matches!(missing, Err(ApplicationError::NotFound { .. })), "{missing:?}");
@@ -388,52 +310,30 @@ async fn projects_are_created_updated_and_archived() {
 #[tokio::test]
 async fn workflows_belong_to_a_project() {
     let services = services().await;
-    let project = match services.projects.create_unowned("결제 개편", None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected create_unowned to succeed: {error:?}"),
-    };
-    let in_project = match services.workflows.start(&admin_actor(), &project.id, &standard_id(), None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected start to succeed: {error:?}"),
-    }
-    .workflow;
+    let project = services.projects.create_unowned("결제 개편", None).await.expect("project is created");
+    let in_project = services
+        .workflows
+        .start(&admin_actor(), &project.id, &standard_id(), None)
+        .await
+        .expect("workflow starts")
+        .workflow;
     seed_documents(&services, &in_project.id).await;
     let (in_other, _) = start(&services, Some("다른")).await;
     assert_eq!(in_project.project_id, project.id);
     assert_eq!(in_project.name, "새 워크플로");
 
-    let listed = match services.workflows.list(&admin_actor(), Some(&project.id)).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected list to succeed: {error:?}"),
-    };
+    let listed = services.workflows.list(&admin_actor(), Some(&project.id)).await.expect("workflows load");
     assert_eq!(listed.iter().map(|w| &w.id).collect::<Vec<_>>(), vec![&in_project.id]);
-    assert_eq!(
-        match services.workflows.list(&admin_actor(), None).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected list to succeed: {error:?}"),
-        }
-        .len(),
-        2
-    );
+    assert_eq!(services.workflows.list(&admin_actor(), None).await.expect("workflows load").len(), 2);
     let other = test_project(&services).await;
-    assert_eq!(
-        match services.workflows.list(&admin_actor(), Some(&other)).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected list to succeed: {error:?}"),
-        }[0]
-        .id,
-        in_other.id
-    );
+    assert_eq!(services.workflows.list(&admin_actor(), Some(&other)).await.expect("workflows load")[0].id, in_other.id);
 
     let missing = services.workflows.start(&admin_actor(), &"nope".into(), &standard_id(), None).await;
     assert!(matches!(missing, Err(ApplicationError::NotFound { .. })), "{missing:?}");
     let missing = services.workflows.list(&admin_actor(), Some(&"nope".into())).await;
     assert!(matches!(missing, Err(ApplicationError::NotFound { .. })), "{missing:?}");
 
-    match services.projects.archive(&admin_actor(), &project.id).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected archive to succeed: {error:?}"),
-    };
+    services.projects.archive(&admin_actor(), &project.id).await.expect("project archive state changes");
     let archived = services.workflows.start(&admin_actor(), &project.id, &standard_id(), None).await;
     assert!(matches!(archived, Err(ApplicationError::Conflict(_))), "{archived:?}");
     let command = Command::CompleteTask { task_id: "goals".into() };
@@ -446,53 +346,35 @@ async fn users_are_created_updated_and_deactivated() {
     use process_flow_domain::user::UserPatch;
     let services = services().await;
 
-    let kim = match services.users.create(&admin_actor(), " Kim@Example.com ", "김개발", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected create to succeed: {error:?}"),
-    };
+    let kim = services
+        .users
+        .create(&admin_actor(), " Kim@Example.com ", "김개발", "password1")
+        .await
+        .expect("user is created");
     assert_eq!(kim.email, "kim@example.com");
     let invalid = services.users.create(&admin_actor(), "nope", "이름", "password1").await;
     assert!(matches!(invalid, Err(ApplicationError::Invalid(_))), "{invalid:?}");
     let duplicate = services.users.create(&admin_actor(), "KIM@example.com", "다른 사람", "password1").await;
     assert!(matches!(duplicate, Err(ApplicationError::Conflict(_))), "{duplicate:?}");
 
-    let lee = match services.users.create(&admin_actor(), "lee@example.com", "이디자인", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected create to succeed: {error:?}"),
-    };
+    let lee = services
+        .users
+        .create(&admin_actor(), "lee@example.com", "이디자인", "password1")
+        .await
+        .expect("user is created");
     let taken = UserPatch { email: Some("kim@example.com".into()), ..Default::default() };
     let clash = services.users.update(&admin_actor(), &lee.id, &taken, None).await;
     assert!(matches!(clash, Err(ApplicationError::Conflict(_))), "{clash:?}");
 
     let rename = UserPatch { name: Some("이디자이너".into()), ..Default::default() };
-    let renamed = match services.users.update(&admin_actor(), &lee.id, &rename, Some(0)).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected update to succeed: {error:?}"),
-    };
+    let renamed = services.users.update(&admin_actor(), &lee.id, &rename, Some(0)).await.expect("user is updated");
     assert_eq!((renamed.name.as_str(), renamed.version), ("이디자이너", 1));
     let stale = services.users.update(&admin_actor(), &lee.id, &rename, Some(0)).await;
     assert!(matches!(stale, Err(ApplicationError::VersionConflict { expected: 0 })), "{stale:?}");
 
-    match services.users.deactivate(&admin_actor(), &lee.id).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected deactivate to succeed: {error:?}"),
-    };
-    assert_eq!(
-        match services.users.list(false).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected list to succeed: {error:?}"),
-        }
-        .len(),
-        1
-    );
-    assert_eq!(
-        match services.users.list(true).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected list to succeed: {error:?}"),
-        }
-        .len(),
-        2
-    );
+    services.users.deactivate(&admin_actor(), &lee.id).await.expect("user is deactivated");
+    assert_eq!(services.users.list(false).await.expect("users load").len(), 1);
+    assert_eq!(services.users.list(true).await.expect("users load").len(), 2);
     let missing = services.users.get(&"nope".into()).await;
     assert!(matches!(missing, Err(ApplicationError::NotFound { .. })), "{missing:?}");
 }
@@ -501,43 +383,25 @@ async fn users_are_created_updated_and_deactivated() {
 async fn memberships_keep_the_last_owner() {
     use process_flow_domain::membership::Role;
     let services = services().await;
-    let project = match services.projects.create_unowned("결제 개편", None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected create_unowned to succeed: {error:?}"),
-    };
-    let kim = match services.users.create(&admin_actor(), "kim@example.com", "김개발", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected create to succeed: {error:?}"),
-    };
-    let lee = match services.users.create(&admin_actor(), "lee@example.com", "이디자인", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected create to succeed: {error:?}"),
-    };
+    let project = services.projects.create_unowned("결제 개편", None).await.expect("project is created");
+    let kim =
+        services.users.create(&admin_actor(), "kim@example.com", "김개발", "password1").await.expect("user is created");
+    let lee = services
+        .users
+        .create(&admin_actor(), "lee@example.com", "이디자인", "password1")
+        .await
+        .expect("user is created");
 
-    assert!(
-        match services.memberships.members(&admin_actor(), &project.id).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected members to succeed: {error:?}"),
-        }
-        .is_empty()
-    );
-    match services.memberships.put(&admin_actor(), &project.id, &kim.id, Role::Owner).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected put to succeed: {error:?}"),
-    };
-    match services.memberships.put(&admin_actor(), &project.id, &lee.id, Role::Viewer).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected put to succeed: {error:?}"),
-    };
-    let promoted = match services.memberships.put(&admin_actor(), &project.id, &lee.id, Role::Editor).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected put to succeed: {error:?}"),
-    };
+    assert!(services.memberships.members(&admin_actor(), &project.id).await.expect("project members load").is_empty());
+    services.memberships.put(&admin_actor(), &project.id, &kim.id, Role::Owner).await.expect("membership is saved");
+    services.memberships.put(&admin_actor(), &project.id, &lee.id, Role::Viewer).await.expect("membership is saved");
+    let promoted = services
+        .memberships
+        .put(&admin_actor(), &project.id, &lee.id, Role::Editor)
+        .await
+        .expect("membership is saved");
     assert_eq!(promoted.role, Role::Editor);
-    let members = match services.memberships.members(&admin_actor(), &project.id).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected members to succeed: {error:?}"),
-    };
+    let members = services.memberships.members(&admin_actor(), &project.id).await.expect("project members load");
     assert_eq!(
         members.iter().map(|m| (m.user.name.as_str(), m.role)).collect::<Vec<_>>(),
         vec![("김개발", Role::Owner), ("이디자인", Role::Editor)]
@@ -547,43 +411,22 @@ async fn memberships_keep_the_last_owner() {
     assert!(matches!(leave, Err(ApplicationError::Conflict(_))), "{leave:?}");
     let demote = services.memberships.put(&admin_actor(), &project.id, &kim.id, Role::Viewer).await;
     assert!(matches!(demote, Err(ApplicationError::Conflict(_))), "{demote:?}");
-    match services.memberships.put(&admin_actor(), &project.id, &lee.id, Role::Owner).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected put to succeed: {error:?}"),
-    };
-    match services.memberships.remove(&admin_actor(), &project.id, &kim.id).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected remove to succeed: {error:?}"),
-    };
+    services.memberships.put(&admin_actor(), &project.id, &lee.id, Role::Owner).await.expect("membership is saved");
+    services.memberships.remove(&admin_actor(), &project.id, &kim.id).await.expect("membership is removed");
     let again = services.memberships.remove(&admin_actor(), &project.id, &kim.id).await;
     assert!(matches!(again, Err(ApplicationError::NotFound { .. })), "{again:?}");
 
-    let of_lee = match services.memberships.projects_of(&admin_actor(), &lee.id).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected projects_of to succeed: {error:?}"),
-    };
+    let of_lee = services.memberships.projects_of(&admin_actor(), &lee.id).await.expect("user projects load");
     assert_eq!(
         of_lee.iter().map(|e| (e.project.id.clone(), e.role)).collect::<Vec<_>>(),
         vec![(project.id.clone(), Role::Owner)]
     );
-    assert!(
-        match services.memberships.projects_of(&admin_actor(), &kim.id).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected projects_of to succeed: {error:?}"),
-        }
-        .is_empty()
-    );
+    assert!(services.memberships.projects_of(&admin_actor(), &kim.id).await.expect("user projects load").is_empty());
 
-    match services.users.deactivate(&admin_actor(), &kim.id).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected deactivate to succeed: {error:?}"),
-    };
+    services.users.deactivate(&admin_actor(), &kim.id).await.expect("user is deactivated");
     let inactive = services.memberships.put(&admin_actor(), &project.id, &kim.id, Role::Viewer).await;
     assert!(matches!(inactive, Err(ApplicationError::Conflict(_))), "{inactive:?}");
-    match services.memberships.put(&admin_actor(), &project.id, &lee.id, Role::Owner).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected put to succeed: {error:?}"),
-    };
+    services.memberships.put(&admin_actor(), &project.id, &lee.id, Role::Owner).await.expect("membership is saved");
 
     let missing = services.memberships.put(&admin_actor(), &"nope".into(), &lee.id, Role::Viewer).await;
     assert!(matches!(missing, Err(ApplicationError::NotFound { .. })), "{missing:?}");
@@ -594,42 +437,20 @@ async fn memberships_keep_the_last_owner() {
 #[tokio::test]
 async fn setup_creates_the_first_admin_once() {
     let services = in_memory_services();
-    assert!(match services.auth.setup_required().await {
-        Ok(value) => value,
-        Err(error) => panic!("expected setup_required to succeed: {error:?}"),
-    });
+    assert!(services.auth.setup_required().await.expect("setup status loads"));
     let short = services.auth.setup("root@example.com", "관리자", "short").await;
     assert!(matches!(short, Err(ApplicationError::Invalid(_))), "{short:?}");
 
-    let grant = match services.auth.setup(" Root@Example.com ", "관리자", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected setup to succeed: {error:?}"),
-    };
+    let grant =
+        services.auth.setup(" Root@Example.com ", "관리자", "password1").await.expect("first administrator is set up");
     assert!(grant.user.is_admin);
     assert_eq!(grant.user.email, "root@example.com");
-    assert!(!match services.auth.setup_required().await {
-        Ok(value) => value,
-        Err(error) => panic!("expected setup_required to succeed: {error:?}"),
-    });
-    assert_eq!(
-        match services.auth.authenticate(&grant.token).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected authenticate to succeed: {error:?}"),
-        }
-        .user,
-        grant.user
-    );
+    assert!(!services.auth.setup_required().await.expect("setup status loads"));
+    assert_eq!(services.auth.authenticate(&grant.token).await.expect("session authenticates").user, grant.user);
 
     let again = services.auth.setup("other@example.com", "다른 사람", "password1").await;
     assert!(matches!(again, Err(ApplicationError::Conflict(_))), "{again:?}");
-    assert_eq!(
-        match services.users.list(true).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected list to succeed: {error:?}"),
-        }
-        .len(),
-        1
-    );
+    assert_eq!(services.users.list(true).await.expect("users load").len(), 1);
 }
 
 #[tokio::test]
@@ -637,119 +458,58 @@ async fn setup_promotes_a_user_created_before_authentication() {
     use process_flow_application::ports::UserRepository;
     use process_flow_domain::user::User;
     let services = in_memory_services();
-    let legacy = match User::create("legacy".into(), "kim@example.com", "김개발") {
-        Ok(value) => value,
-        Err(error) => panic!("expected User::create to succeed: {error:?}"),
-    };
-    match services.store.insert(&legacy, 1).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected insert to succeed: {error:?}"),
-    };
-    assert!(match services.auth.setup_required().await {
-        Ok(value) => value,
-        Err(error) => panic!("expected setup_required to succeed: {error:?}"),
-    });
+    let legacy = User::create("legacy".into(), "kim@example.com", "김개발").expect("user input is valid");
+    services.store.insert(&legacy, 1).await.expect("store insertion completes");
+    assert!(services.auth.setup_required().await.expect("setup status loads"));
     let no_password = services.auth.login("kim@example.com", "password1").await;
     assert!(matches!(no_password, Err(ApplicationError::InvalidCredentials)), "{no_password:?}");
 
-    let grant = match services.auth.setup("KIM@example.com", "김관리", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected setup to succeed: {error:?}"),
-    };
+    let grant =
+        services.auth.setup("KIM@example.com", "김관리", "password1").await.expect("first administrator is set up");
     assert_eq!((grant.user.id.as_str(), grant.user.name.as_str(), grant.user.is_admin), ("legacy", "김관리", true));
-    assert_eq!(
-        match services.users.list(true).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected list to succeed: {error:?}"),
-        }
-        .len(),
-        1
-    );
-    match services.auth.login("kim@example.com", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected login to succeed: {error:?}"),
-    };
+    assert_eq!(services.users.list(true).await.expect("users load").len(), 1);
+    services.auth.login("kim@example.com", "password1").await.expect("login succeeds");
 }
 
 #[tokio::test]
 async fn login_sessions_expire_slide_and_end() {
     const HOUR: i64 = 60 * 60 * 1000;
     let services = in_memory_services();
-    let admin = match services.auth.setup("root@example.com", "관리자", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected setup to succeed: {error:?}"),
-    };
+    let admin =
+        services.auth.setup("root@example.com", "관리자", "password1").await.expect("first administrator is set up");
     let ttl = services.auth.session_ttl_ms();
 
     for (email, password) in [("root@example.com", "wrong-password"), ("nobody@example.com", "password1"), ("x", "y")] {
         let failed = services.auth.login(email, password).await;
         assert!(matches!(failed, Err(ApplicationError::InvalidCredentials)), "{email}: {failed:?}");
     }
-    let grant = match services.auth.login("ROOT@example.com", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected login to succeed: {error:?}"),
-    };
+    let grant = services.auth.login("ROOT@example.com", "password1").await.expect("login succeeds");
     assert_ne!(grant.token, admin.token);
     assert!(
-        match services.store.sessions.lock() {
-            Ok(value) => value,
-            Err(error) => panic!("expected lock to succeed: {error:?}"),
-        }
-        .iter()
-        .all(|s| s.token_digest != grant.token)
+        services.store.sessions.lock().expect("memory sessions lock").iter().all(|s| s.token_digest != grant.token)
     );
     let unknown = services.auth.authenticate("nope").await;
     assert!(matches!(unknown, Err(ApplicationError::Unauthenticated)), "{unknown:?}");
 
-    assert_eq!(
-        match services.auth.authenticate(&grant.token).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected authenticate to succeed: {error:?}"),
-        }
-        .renewed_until_ms,
-        None
-    );
+    assert_eq!(services.auth.authenticate(&grant.token).await.expect("session authenticates").renewed_until_ms, None);
     services.clock.advance(2 * HOUR);
-    let renewed = match services.auth.authenticate(&grant.token).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected authenticate to succeed: {error:?}"),
-    }
-    .renewed_until_ms;
+    let renewed = services.auth.authenticate(&grant.token).await.expect("session authenticates").renewed_until_ms;
     assert_eq!(renewed, Some(grant.expires_at_ms + 2 * HOUR));
     services.clock.advance(ttl);
     let expired = services.auth.authenticate(&grant.token).await;
     assert!(matches!(expired, Err(ApplicationError::Unauthenticated)), "{expired:?}");
 
-    let fresh = match services.auth.login("root@example.com", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected login to succeed: {error:?}"),
-    };
-    assert_eq!(
-        match services.store.sessions.lock() {
-            Ok(value) => value,
-            Err(error) => panic!("expected lock to succeed: {error:?}"),
-        }
-        .len(),
-        1
-    );
-    match services.auth.logout(&fresh.token).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected logout to succeed: {error:?}"),
-    };
-    match services.auth.logout(&fresh.token).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected logout to succeed: {error:?}"),
-    };
+    let fresh = services.auth.login("root@example.com", "password1").await.expect("login succeeds");
+    assert_eq!(services.store.sessions.lock().expect("memory sessions lock").len(), 1);
+    services.auth.logout(&fresh.token).await.expect("logout succeeds");
+    services.auth.logout(&fresh.token).await.expect("logout succeeds");
     assert!(matches!(services.auth.authenticate(&fresh.token).await, Err(ApplicationError::Unauthenticated)));
 }
 
 #[tokio::test]
 async fn repeated_login_failures_are_throttled_for_a_while() {
     let services = in_memory_services();
-    match services.auth.setup("root@example.com", "관리자", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected setup to succeed: {error:?}"),
-    };
+    services.auth.setup("root@example.com", "관리자", "password1").await.expect("first administrator is set up");
     for _ in 0..10 {
         let failed = services.auth.login("root@example.com", "wrong-password").await;
         assert!(matches!(failed, Err(ApplicationError::InvalidCredentials)), "{failed:?}");
@@ -760,32 +520,21 @@ async fn repeated_login_failures_are_throttled_for_a_while() {
     assert!(matches!(other, Err(ApplicationError::InvalidCredentials)), "{other:?}");
 
     services.clock.advance(15 * 60 * 1000);
-    match services.auth.login("root@example.com", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected login to succeed: {error:?}"),
-    };
+    services.auth.login("root@example.com", "password1").await.expect("login succeeds");
 }
 
 #[tokio::test]
 async fn only_admins_manage_users_and_the_last_admin_stays() {
     use process_flow_domain::user::UserPatch;
     let services = in_memory_services();
-    let root = match services.auth.setup("root@example.com", "관리자", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected setup to succeed: {error:?}"),
-    };
+    let root =
+        services.auth.setup("root@example.com", "관리자", "password1").await.expect("first administrator is set up");
     let admin = root.user.actor();
 
     let weak = services.users.create(&admin, "kim@example.com", "김개발", "short").await;
     assert!(matches!(weak, Err(ApplicationError::Invalid(_))), "{weak:?}");
-    let kim = match services.users.create(&admin, "kim@example.com", "김개발", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected create to succeed: {error:?}"),
-    };
-    let kim_session = match services.auth.login("kim@example.com", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected login to succeed: {error:?}"),
-    };
+    let kim = services.users.create(&admin, "kim@example.com", "김개발", "password1").await.expect("user is created");
+    let kim_session = services.auth.login("kim@example.com", "password1").await.expect("login succeeds");
     let member = kim_session.user.actor();
     assert!(!member.is_admin);
 
@@ -799,14 +548,7 @@ async fn only_admins_manage_users_and_the_last_admin_stays() {
     for error in forbidden {
         assert!(matches!(error, Some(ApplicationError::Forbidden(_))), "{error:?}");
     }
-    assert_eq!(
-        match services.users.list(true).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected list to succeed: {error:?}"),
-        }
-        .len(),
-        2
-    );
+    assert_eq!(services.users.list(true).await.expect("users load").len(), 2);
 
     let demote = UserPatch { is_admin: Some(false), ..Default::default() };
     let last = services.users.update(&admin, &root.user.id, &demote, None).await;
@@ -814,32 +556,12 @@ async fn only_admins_manage_users_and_the_last_admin_stays() {
     let last = services.users.deactivate(&admin, &root.user.id).await;
     assert!(matches!(last, Err(ApplicationError::Conflict(_))), "{last:?}");
     let promote = UserPatch { is_admin: Some(true), ..Default::default() };
-    match services.users.update(&admin, &kim.id, &promote, None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected update to succeed: {error:?}"),
-    };
-    assert!(
-        match services.auth.authenticate(&kim_session.token).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected authenticate to succeed: {error:?}"),
-        }
-        .actor()
-        .is_admin
-    );
-    match services.users.update(&admin, &root.user.id, &demote, None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected update to succeed: {error:?}"),
-    };
+    services.users.update(&admin, &kim.id, &promote, None).await.expect("user is updated");
+    assert!(services.auth.authenticate(&kim_session.token).await.expect("session authenticates").actor().is_admin);
+    services.users.update(&admin, &root.user.id, &demote, None).await.expect("user is updated");
 
-    let kim_admin = match services.auth.authenticate(&kim_session.token).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected authenticate to succeed: {error:?}"),
-    }
-    .actor();
-    match services.users.deactivate(&kim_admin, &root.user.id).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected deactivate to succeed: {error:?}"),
-    };
+    let kim_admin = services.auth.authenticate(&kim_session.token).await.expect("session authenticates").actor();
+    services.users.deactivate(&kim_admin, &root.user.id).await.expect("user is deactivated");
     assert!(matches!(services.auth.authenticate(&root.token).await, Err(ApplicationError::Unauthenticated)));
     let inactive = services.auth.login("root@example.com", "password1").await;
     assert!(matches!(inactive, Err(ApplicationError::InvalidCredentials)), "{inactive:?}");
@@ -848,23 +570,12 @@ async fn only_admins_manage_users_and_the_last_admin_stays() {
 #[tokio::test]
 async fn passwords_are_changed_by_the_user_or_set_by_an_admin() {
     let services = in_memory_services();
-    let root = match services.auth.setup("root@example.com", "관리자", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected setup to succeed: {error:?}"),
-    };
+    let root =
+        services.auth.setup("root@example.com", "관리자", "password1").await.expect("first administrator is set up");
     let admin = root.user.actor();
-    let kim = match services.users.create(&admin, "kim@example.com", "김개발", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected create to succeed: {error:?}"),
-    };
-    let first = match services.auth.login("kim@example.com", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected login to succeed: {error:?}"),
-    };
-    let second = match services.auth.login("kim@example.com", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected login to succeed: {error:?}"),
-    };
+    let kim = services.users.create(&admin, "kim@example.com", "김개발", "password1").await.expect("user is created");
+    let first = services.auth.login("kim@example.com", "password1").await.expect("login succeeds");
+    let second = services.auth.login("kim@example.com", "password1").await.expect("login succeeds");
     let actor = first.user.actor();
 
     let wrong = services.auth.change_password(&actor, &first.token, "wrong-password", "password2").await;
@@ -872,33 +583,18 @@ async fn passwords_are_changed_by_the_user_or_set_by_an_admin() {
     let weak = services.auth.change_password(&actor, &first.token, "password1", "short").await;
     assert!(matches!(weak, Err(ApplicationError::Invalid(_))), "{weak:?}");
 
-    match services.auth.change_password(&actor, &first.token, "password1", "password2").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected change_password to succeed: {error:?}"),
-    };
-    match services.auth.authenticate(&first.token).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected authenticate to succeed: {error:?}"),
-    };
+    services.auth.change_password(&actor, &first.token, "password1", "password2").await.expect("password is changed");
+    services.auth.authenticate(&first.token).await.expect("session authenticates");
     assert!(matches!(services.auth.authenticate(&second.token).await, Err(ApplicationError::Unauthenticated)));
     assert!(matches!(
         services.auth.login("kim@example.com", "password1").await,
         Err(ApplicationError::InvalidCredentials)
     ));
-    match services.auth.login("kim@example.com", "password2").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected login to succeed: {error:?}"),
-    };
+    services.auth.login("kim@example.com", "password2").await.expect("login succeeds");
 
-    match services.users.set_password(&admin, &kim.id, "password3").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected set_password to succeed: {error:?}"),
-    };
+    services.users.set_password(&admin, &kim.id, "password3").await.expect("password is reset");
     assert!(matches!(services.auth.authenticate(&first.token).await, Err(ApplicationError::Unauthenticated)));
-    match services.auth.login("kim@example.com", "password3").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected login to succeed: {error:?}"),
-    };
+    services.auth.login("kim@example.com", "password3").await.expect("login succeeds");
     let missing = services.users.set_password(&admin, &"nope".into(), "password3").await;
     assert!(matches!(missing, Err(ApplicationError::NotFound { .. })), "{missing:?}");
 }
@@ -915,42 +611,29 @@ struct Team {
 async fn team() -> Team {
     use process_flow_domain::membership::Role;
     let services = in_memory_services();
-    match services.processes.install(standard_spec()).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected install to succeed: {error:?}"),
-    };
-    let admin = match services.auth.setup("root@example.com", "관리자", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected setup to succeed: {error:?}"),
-    }
-    .user
-    .actor();
+    services.processes.install(standard_spec()).await.expect("standard process is installed");
+    let admin = services
+        .auth
+        .setup("root@example.com", "관리자", "password1")
+        .await
+        .expect("first administrator is set up")
+        .user
+        .actor();
     let mut actors = Vec::new();
     for name in ["owner", "editor", "viewer", "outsider"] {
-        let user = match services.users.create(&admin, &format!("{name}@example.com"), name, "password1").await {
-            Ok(value) => value,
-            Err(error) => panic!("expected create to succeed: {error:?}"),
-        };
+        let user = services
+            .users
+            .create(&admin, &format!("{name}@example.com"), name, "password1")
+            .await
+            .expect("user is created");
         actors.push(user.actor());
     }
-    let [owner, editor, viewer, outsider]: [_; 4] = match actors.try_into() {
-        Ok(value) => value,
-        Err(error) => panic!("expected try_into to succeed: {error:?}"),
-    };
-    let created = match services.projects.create(&owner, "결제 개편", None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected create to succeed: {error:?}"),
-    };
+    let [owner, editor, viewer, outsider]: [_; 4] = actors.try_into().expect("four actors are created");
+    let created = services.projects.create(&owner, "결제 개편", None).await.expect("project is created");
     assert_eq!(created.role, Role::Owner);
     let project = created.project.id;
-    match services.memberships.put(&owner, &project, &editor.user_id, Role::Editor).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected put to succeed: {error:?}"),
-    };
-    match services.memberships.put(&owner, &project, &viewer.user_id, Role::Viewer).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected put to succeed: {error:?}"),
-    };
+    services.memberships.put(&owner, &project, &editor.user_id, Role::Editor).await.expect("membership is saved");
+    services.memberships.put(&owner, &project, &viewer.user_id, Role::Viewer).await.expect("membership is saved");
     Team { services, project, owner, editor, viewer, outsider }
 }
 
@@ -967,39 +650,22 @@ async fn project_creator_becomes_owner_and_others_do_not_see_it() {
     use process_flow_domain::membership::Role;
     let Team { services, project, owner, editor, viewer, outsider } = team().await;
 
-    let members = match services.memberships.members(&viewer, &project).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected members to succeed: {error:?}"),
-    };
+    let members = services.memberships.members(&viewer, &project).await.expect("project members load");
     assert_eq!(
         members.iter().map(|m| (m.user.name.as_str(), m.role)).collect::<Vec<_>>(),
         vec![("owner", Role::Owner), ("editor", Role::Editor), ("viewer", Role::Viewer)]
     );
     for (actor, role) in [(&owner, Role::Owner), (&editor, Role::Editor), (&viewer, Role::Viewer)] {
-        let listed = match services.projects.list(actor, true).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected list to succeed: {error:?}"),
-        };
+        let listed = services.projects.list(actor, true).await.expect("projects load");
         assert_eq!(listed.iter().map(|p| (&p.project.id, p.role)).collect::<Vec<_>>(), vec![(&project, role)]);
-        assert_eq!(
-            match services.projects.get(actor, &project).await {
-                Ok(value) => value,
-                Err(error) => panic!("expected get to succeed: {error:?}"),
-            }
-            .role,
-            role
-        );
+        assert_eq!(services.projects.get(actor, &project).await.expect("project loads").role, role);
     }
 
-    assert!(
-        match services.projects.list(&outsider, true).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected list to succeed: {error:?}"),
-        }
-        .is_empty()
-    );
-    let hidden = services.projects.get(&outsider, &project).await.unwrap_err().to_string();
-    let missing = services.projects.get(&outsider, &"nope".into()).await.unwrap_err().to_string();
+    assert!(services.projects.list(&outsider, true).await.expect("projects load").is_empty());
+    let hidden =
+        services.projects.get(&outsider, &project).await.expect_err("outsider cannot access the project").to_string();
+    let missing =
+        services.projects.get(&outsider, &"nope".into()).await.expect_err("missing project is not found").to_string();
     assert_eq!(hidden.replace(project.as_str(), "nope"), missing);
     assert!(is_hidden(&services.memberships.members(&outsider, &project).await));
     assert!(is_hidden(&services.workflows.list(&outsider, Some(&project)).await));
@@ -1021,66 +687,23 @@ async fn only_owners_edit_projects_and_manage_members() {
         assert!(is_forbidden(&services.memberships.put(actor, &project, &actor.user_id, Role::Owner).await));
         assert!(is_forbidden(&services.memberships.remove(actor, &project, &owner.user_id).await));
     }
-    assert_eq!(
-        match services.projects.get(&owner, &project).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected get to succeed: {error:?}"),
-        }
-        .project
-        .name,
-        "결제 개편"
-    );
+    assert_eq!(services.projects.get(&owner, &project).await.expect("project loads").project.name, "결제 개편");
 
     assert_eq!(
-        match services.projects.update(&owner, &project, &rename, None).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected update to succeed: {error:?}"),
-        }
-        .project
-        .name,
+        services.projects.update(&owner, &project, &rename, None).await.expect("project is updated").project.name,
         "결제 2.0"
     );
-    match services.memberships.put(&owner, &project, &outsider.user_id, Role::Viewer).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected put to succeed: {error:?}"),
-    };
-    assert_eq!(
-        match services.projects.list(&outsider, true).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected list to succeed: {error:?}"),
-        }
-        .len(),
-        1
-    );
-    match services.memberships.remove(&owner, &project, &outsider.user_id).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected remove to succeed: {error:?}"),
-    };
+    services.memberships.put(&owner, &project, &outsider.user_id, Role::Viewer).await.expect("membership is saved");
+    assert_eq!(services.projects.list(&outsider, true).await.expect("projects load").len(), 1);
+    services.memberships.remove(&owner, &project, &outsider.user_id).await.expect("membership is removed");
     assert!(is_hidden(&services.projects.get(&outsider, &project).await));
 
-    match services.memberships.put(&owner, &project, &editor.user_id, Role::Owner).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected put to succeed: {error:?}"),
-    };
-    match services.projects.archive(&editor, &project).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected archive to succeed: {error:?}"),
-    };
+    services.memberships.put(&owner, &project, &editor.user_id, Role::Owner).await.expect("membership is saved");
+    services.projects.archive(&editor, &project).await.expect("project archive state changes");
 
+    assert_eq!(services.memberships.projects_of(&viewer, &viewer.user_id).await.expect("user projects load").len(), 1);
     assert_eq!(
-        match services.memberships.projects_of(&viewer, &viewer.user_id).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected projects_of to succeed: {error:?}"),
-        }
-        .len(),
-        1
-    );
-    assert_eq!(
-        match services.memberships.projects_of(&admin_actor(), &viewer.user_id).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected projects_of to succeed: {error:?}"),
-        }
-        .len(),
+        services.memberships.projects_of(&admin_actor(), &viewer.user_id).await.expect("user projects load").len(),
         1
     );
     assert!(is_forbidden(&services.memberships.projects_of(&viewer, &owner.user_id).await));
@@ -1096,48 +719,22 @@ async fn editors_run_workflows_and_viewers_only_read() {
     };
 
     assert!(is_forbidden(&services.workflows.start(&viewer, &project, &standard_id(), None).await));
-    let started = match services.workflows.start(&editor, &project, &standard_id(), None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected start to succeed: {error:?}"),
-    };
+    let started = services.workflows.start(&editor, &project, &standard_id(), None).await.expect("workflow starts");
     assert_eq!(started.role, process_flow_domain::membership::Role::Editor);
     let id = started.workflow.id;
     seed_documents(&services, &id).await;
 
     assert_eq!(
-        match services.workflows.get(&viewer, &id).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected get to succeed: {error:?}"),
-        }
-        .role,
+        services.workflows.get(&viewer, &id).await.expect("workflow loads").role,
         process_flow_domain::membership::Role::Viewer
     );
-    assert_eq!(
-        match services.workflows.list(&viewer, None).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected list to succeed: {error:?}"),
-        }
-        .len(),
-        1
-    );
-    match services.workflows.preferences(&viewer, &id).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected preferences to succeed: {error:?}"),
-    };
+    assert_eq!(services.workflows.list(&viewer, None).await.expect("workflows load").len(), 1);
+    services.workflows.preferences(&viewer, &id).await.expect("preferences load");
     assert!(is_forbidden(&services.workflows.execute(&viewer, &id, complete(), None).await));
     assert!(is_forbidden(&services.workflows.update_preferences(&viewer, &id, theme()).await));
-    assert!(
-        match services.store.events.lock() {
-            Ok(value) => value,
-            Err(error) => panic!("expected lock to succeed: {error:?}"),
-        }
-        .is_empty()
-    );
+    assert!(services.store.events.lock().expect("memory events lock").is_empty());
 
-    match services.workflows.execute(&editor, &id, complete(), None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected execute to succeed: {error:?}"),
-    };
+    services.workflows.execute(&editor, &id, complete(), None).await.expect("workflow command is accepted");
     let approve = Command::UpdateRecord {
         task_id: "user-research".into(),
         link: None,
@@ -1145,68 +742,24 @@ async fn editors_run_workflows_and_viewers_only_read() {
         document: None,
         evidence: None,
     };
-    match services.workflows.execute(&owner, &id, approve, None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected execute to succeed: {error:?}"),
-    };
-    match services.workflows.update_preferences(&editor, &id, theme()).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected update_preferences to succeed: {error:?}"),
-    };
-    let actors: Vec<_> = match services.store.events.lock() {
-        Ok(value) => value,
-        Err(error) => panic!("expected lock to succeed: {error:?}"),
-    }
-    .iter()
-    .map(|e| e.actor.clone())
-    .collect();
+    services.workflows.execute(&owner, &id, approve, None).await.expect("workflow command is accepted");
+    services.workflows.update_preferences(&editor, &id, theme()).await.expect("preferences are updated");
+    let actors: Vec<_> =
+        services.store.events.lock().expect("memory events lock").iter().map(|e| e.actor.clone()).collect();
     assert_eq!(actors, vec![editor.user_id.clone(), owner.user_id.clone()]);
 
     assert!(is_hidden(&services.workflows.get(&outsider, &id).await));
     assert!(is_hidden(&services.workflows.execute(&outsider, &id, complete(), None).await));
     assert!(is_hidden(&services.workflows.preferences(&outsider, &id).await));
-    assert!(
-        match services.workflows.list(&outsider, None).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected list to succeed: {error:?}"),
-        }
-        .is_empty()
-    );
+    assert!(services.workflows.list(&outsider, None).await.expect("workflows load").is_empty());
 
     services.index_pending().await;
-    assert_eq!(
-        match services.search.search(&viewer, "kpi", None, 5).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected search to succeed: {error:?}"),
-        }
-        .len(),
-        1
-    );
+    assert_eq!(services.search.search(&viewer, "kpi", None, 5).await.expect("search completes").len(), 1);
     services.index_pending().await;
-    assert_eq!(
-        match services.search.search(&viewer, "kpi", Some(&id), 5).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected search to succeed: {error:?}"),
-        }
-        .len(),
-        1
-    );
-    assert!(
-        match services.search.search(&outsider, "kpi", None, 5).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected search to succeed: {error:?}"),
-        }
-        .is_empty()
-    );
+    assert_eq!(services.search.search(&viewer, "kpi", Some(&id), 5).await.expect("search completes").len(), 1);
+    assert!(services.search.search(&outsider, "kpi", None, 5).await.expect("search completes").is_empty());
     assert!(is_hidden(&services.search.search(&outsider, "kpi", Some(&id), 5).await));
-    assert_eq!(
-        match services.search.search(&admin_actor(), "kpi", None, 5).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected search to succeed: {error:?}"),
-        }
-        .len(),
-        1
-    );
+    assert_eq!(services.search.search(&admin_actor(), "kpi", None, 5).await.expect("search completes").len(), 1);
 }
 
 #[tokio::test]
@@ -1215,70 +768,24 @@ async fn admins_act_as_owner_in_projects_they_did_not_join() {
     let Team { services, project, owner, .. } = team().await;
     let admin = admin_actor();
 
-    assert_eq!(
-        match services.projects.get(&admin, &project).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected get to succeed: {error:?}"),
-        }
-        .role,
-        Role::Owner
-    );
-    assert_eq!(
-        match services.projects.list(&admin, true).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected list to succeed: {error:?}"),
-        }
-        .len(),
-        1
-    );
-    let started = match services.workflows.start(&admin, &project, &standard_id(), None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected start to succeed: {error:?}"),
-    };
+    assert_eq!(services.projects.get(&admin, &project).await.expect("project loads").role, Role::Owner);
+    assert_eq!(services.projects.list(&admin, true).await.expect("projects load").len(), 1);
+    let started = services.workflows.start(&admin, &project, &standard_id(), None).await.expect("workflow starts");
     seed_documents(&services, &started.workflow.id).await;
     let command = Command::CompleteTask { task_id: "goals".into() };
-    match services.workflows.execute(&admin, &started.workflow.id, command, None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected execute to succeed: {error:?}"),
-    };
-    match services.memberships.put(&admin, &project, &owner.user_id, Role::Owner).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected put to succeed: {error:?}"),
-    };
-    assert_eq!(
-        match services.memberships.members(&admin, &project).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected members to succeed: {error:?}"),
-        }
-        .len(),
-        3
-    );
+    services
+        .workflows
+        .execute(&admin, &started.workflow.id, command, None)
+        .await
+        .expect("workflow command is accepted");
+    services.memberships.put(&admin, &project, &owner.user_id, Role::Owner).await.expect("membership is saved");
+    assert_eq!(services.memberships.members(&admin, &project).await.expect("project members load").len(), 3);
 
-    let unowned = match services.projects.create_unowned("이전 워크플로", None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected create_unowned to succeed: {error:?}"),
-    };
-    assert_eq!(
-        match services.projects.list(&admin, true).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected list to succeed: {error:?}"),
-        }
-        .len(),
-        2
-    );
+    let unowned = services.projects.create_unowned("이전 워크플로", None).await.expect("project is created");
+    assert_eq!(services.projects.list(&admin, true).await.expect("projects load").len(), 2);
     assert!(is_hidden(&services.projects.get(&owner, &unowned.id).await));
-    match services.memberships.put(&admin, &unowned.id, &owner.user_id, Role::Owner).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected put to succeed: {error:?}"),
-    };
-    assert_eq!(
-        match services.projects.get(&owner, &unowned.id).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected get to succeed: {error:?}"),
-        }
-        .role,
-        Role::Owner
-    );
+    services.memberships.put(&admin, &unowned.id, &owner.user_id, Role::Owner).await.expect("membership is saved");
+    assert_eq!(services.projects.get(&owner, &unowned.id).await.expect("project loads").role, Role::Owner);
 }
 
 async fn assigned_team() -> (Team, process_flow_domain::WorkflowId, process_flow_domain::user::Actor) {
@@ -1286,21 +793,26 @@ async fn assigned_team() -> (Team, process_flow_domain::WorkflowId, process_flow
     use process_flow_domain::membership::Role;
     let team = team().await;
     let admin = admin_actor();
-    let other = match team.services.users.create(&admin, "other@example.com", "other", "password1").await {
-        Ok(value) => value,
-        Err(error) => panic!("expected create to succeed: {error:?}"),
-    }
-    .actor();
-    match team.services.memberships.put(&team.owner, &team.project, &other.user_id, Role::Editor).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected put to succeed: {error:?}"),
-    };
-    let id = match team.services.workflows.start(&team.owner, &team.project, &standard_id(), None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected start to succeed: {error:?}"),
-    }
-    .workflow
-    .id;
+    let other = team
+        .services
+        .users
+        .create(&admin, "other@example.com", "other", "password1")
+        .await
+        .expect("user is created")
+        .actor();
+    team.services
+        .memberships
+        .put(&team.owner, &team.project, &other.user_id, Role::Editor)
+        .await
+        .expect("membership is saved");
+    let id = team
+        .services
+        .workflows
+        .start(&team.owner, &team.project, &standard_id(), None)
+        .await
+        .expect("workflow starts")
+        .workflow
+        .id;
     seed_documents(&team.services, &id).await;
     let planning = StageAssignment {
         accountable: Some(team.owner.user_id.clone()),
@@ -1309,10 +821,8 @@ async fn assigned_team() -> (Team, process_flow_domain::WorkflowId, process_flow
         ..Default::default()
     };
     let proposed = Assignments { stages: [("planning".into(), planning)].into(), ..Default::default() };
-    let saved = match team.services.assignments.replace(&team.owner, &id, proposed, Some(0)).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected replace to succeed: {error:?}"),
-    };
+    let saved =
+        team.services.assignments.replace(&team.owner, &id, proposed, Some(0)).await.expect("assignments are replaced");
     assert_eq!(saved.version, 1);
     (team, id, other)
 }
@@ -1333,94 +843,64 @@ async fn assigned_work_is_done_by_the_assigned_and_owners_override() {
         evidence: None,
     };
     assert!(is_forbidden(&services.workflows.execute(&other, &id, note.clone(), None).await));
-    assert!(
-        match services.store.events.lock() {
-            Ok(value) => value,
-            Err(error) => panic!("expected lock to succeed: {error:?}"),
-        }
-        .is_empty()
-    );
+    assert!(services.store.events.lock().expect("memory events lock").is_empty());
 
     let Command::UpdateRecord { task_id, link, note, .. } = note else { unreachable!() };
-    let reviewed = match services.workflows.get(editor, &id).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected get to succeed: {error:?}"),
-    }
-    .workflow
-    .state
-    .record(&task_id)
-    .document;
+    let reviewed =
+        services.workflows.get(editor, &id).await.expect("workflow loads").workflow.state.record(&task_id).document;
     let note = Command::UpdateRecord { task_id, link, note, document: reviewed, evidence: None };
-    match services.workflows.execute(editor, &id, note, None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected execute to succeed: {error:?}"),
-    };
-    match services.workflows.execute(editor, &id, complete("goals"), None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected execute to succeed: {error:?}"),
-    };
-    match services.workflows.execute(owner, &id, complete("user-research"), None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected execute to succeed: {error:?}"),
-    };
-    let authorities: Vec<_> = match services.store.events.lock() {
-        Ok(value) => value,
-        Err(error) => panic!("expected lock to succeed: {error:?}"),
-    }
-    .iter()
-    .map(|e| e.authority)
-    .collect();
+    services.workflows.execute(editor, &id, note, None).await.expect("workflow command is accepted");
+    services.workflows.execute(editor, &id, complete("goals"), None).await.expect("workflow command is accepted");
+    services
+        .workflows
+        .execute(owner, &id, complete("user-research"), None)
+        .await
+        .expect("workflow command is accepted");
+    let authorities: Vec<_> =
+        services.store.events.lock().expect("memory events lock").iter().map(|e| e.authority).collect();
     assert_eq!(authorities, vec![Authority::Assigned, Authority::Assigned, Authority::Override]);
 
     let rework = Command::RequestRework { task_id: "goals".into(), reason: "KPI 재정의".into() };
     assert!(is_forbidden(&services.workflows.execute(editor, &id, rework.clone(), None).await));
-    match services.workflows.execute(owner, &id, rework, None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected execute to succeed: {error:?}"),
-    };
+    services.workflows.execute(owner, &id, rework, None).await.expect("workflow command is accepted");
     for task in &standard_spec().stages[0].tasks {
-        match services.workflows.execute(editor, &id, Command::CompleteTask { task_id: task.clone() }, None).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected execute to succeed: {error:?}"),
-        };
+        services
+            .workflows
+            .execute(editor, &id, Command::CompleteTask { task_id: task.clone() }, None)
+            .await
+            .expect("workflow command is accepted");
     }
     let approve = Command::ApproveStage { stage_index: 0 };
     assert!(is_forbidden(&services.workflows.execute(editor, &id, approve.clone(), None).await));
     assert!(is_forbidden(&services.workflows.execute(&other, &id, approve.clone(), None).await));
-    match services.workflows.execute(owner, &id, approve, None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected execute to succeed: {error:?}"),
-    };
+    services.workflows.execute(owner, &id, approve, None).await.expect("workflow command is accepted");
     assert_eq!(
-        match match services.store.events.lock() {
-            Ok(value) => value,
-            Err(error) => panic!("expected lock to succeed: {error:?}"),
-        }
-        .last()
-        {
-            Some(value) => value,
-            None => panic!("expected last to be present"),
-        }
-        .authority,
+        services
+            .store
+            .events
+            .lock()
+            .expect("memory events lock")
+            .last()
+            .expect("a workflow event is recorded")
+            .authority,
         Authority::Assigned
     );
 
     let design = standard_spec().stages[1].tasks.clone();
-    match services.workflows.execute(&other, &id, complete(design[0].as_str()), None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected execute to succeed: {error:?}"),
-    };
+    services
+        .workflows
+        .execute(&other, &id, complete(design[0].as_str()), None)
+        .await
+        .expect("workflow command is accepted");
     assert_eq!(
-        match match services.store.events.lock() {
-            Ok(value) => value,
-            Err(error) => panic!("expected lock to succeed: {error:?}"),
-        }
-        .last()
-        {
-            Some(value) => value,
-            None => panic!("expected last to be present"),
-        }
-        .authority,
+        services
+            .store
+            .events
+            .lock()
+            .expect("memory events lock")
+            .last()
+            .expect("a workflow event is recorded")
+            .authority,
         Authority::Open
     );
     let skipped = services.workflows.execute(&admin_actor(), &id, complete(design[2].as_str()), None).await;
@@ -1432,10 +912,7 @@ async fn assignments_are_edited_by_owners_and_validated() {
     use process_flow_domain::assignment::{Assignments, StageAssignment};
     let (team, id, other) = assigned_team().await;
     let Team { services, owner, editor, viewer, outsider, .. } = &team;
-    let current = match services.assignments.get(viewer, &id).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected get to succeed: {error:?}"),
-    };
+    let current = services.assignments.get(viewer, &id).await.expect("assignments load");
     assert_eq!(current.version, 1);
     assert_eq!(current.accountable_for(&"planning".into()), Some(&owner.user_id));
     assert!(is_hidden(&services.assignments.get(outsider, &id).await));
@@ -1467,45 +944,26 @@ async fn assignments_are_edited_by_owners_and_validated() {
         assert!(matches!(rejected, Err(ApplicationError::Invalid(_))), "{rejected:?}");
     }
 
-    let updated = match services.assignments.replace(owner, &id, with_task(&other.user_id), Some(1)).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected replace to succeed: {error:?}"),
-    };
+    let updated = services
+        .assignments
+        .replace(owner, &id, with_task(&other.user_id), Some(1))
+        .await
+        .expect("assignments are replaced");
     assert_eq!(updated.version, 2);
     let complete = || Command::CompleteTask { task_id: "goals".into() };
     assert!(is_forbidden(&services.workflows.execute(editor, &id, complete(), None).await));
-    match services.workflows.execute(&other, &id, complete(), None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected execute to succeed: {error:?}"),
-    };
+    services.workflows.execute(&other, &id, complete(), None).await.expect("workflow command is accepted");
 
-    let same = match services.assignments.replace(owner, &id, updated.clone(), None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected replace to succeed: {error:?}"),
-    };
+    let same = services.assignments.replace(owner, &id, updated.clone(), None).await.expect("assignments are replaced");
     assert_eq!(same.version, 2);
     let stale = services.assignments.replace(owner, &id, Assignments::default(), Some(1)).await;
     assert!(matches!(stale, Err(ApplicationError::VersionConflict { expected: 1 })), "{stale:?}");
-    let changes = match services.store.assignment_changes.lock() {
-        Ok(value) => value,
-        Err(error) => panic!("expected lock to succeed: {error:?}"),
-    }
-    .clone();
+    let changes = services.store.assignment_changes.lock().expect("memory assignment changes lock").clone();
     assert_eq!(changes, vec![(id.clone(), 1, owner.user_id.clone()), (id.clone(), 2, owner.user_id.clone())]);
 
-    match services.users.deactivate(&admin_actor(), &other.user_id).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected deactivate to succeed: {error:?}"),
-    };
+    services.users.deactivate(&admin_actor(), &other.user_id).await.expect("user is deactivated");
     let inactive = services.assignments.replace(owner, &id, Assignments { version: 0, ..updated }, None).await;
-    assert_eq!(
-        match inactive {
-            Ok(value) => value,
-            Err(error) => panic!("expected inactive assignments to succeed: {error:?}"),
-        }
-        .version,
-        2
-    );
+    assert_eq!(inactive.expect("assignments with an inactive user are replaced").version, 2);
     let reassigned = Assignments {
         stages: [("design".into(), StageAssignment { accountable: Some(other.user_id.clone()), ..Default::default() })]
             .into(),
@@ -1523,46 +981,21 @@ async fn leaving_or_becoming_a_viewer_releases_assignments() {
     let complete = |task: &str| Command::CompleteTask { task_id: task.into() };
     assert!(is_forbidden(&services.workflows.execute(&other, &id, complete("goals"), None).await));
 
-    match services.memberships.put(owner, project, &editor.user_id, Role::Viewer).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected put to succeed: {error:?}"),
-    };
-    let after = match services.assignments.get(owner, &id).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected get to succeed: {error:?}"),
-    };
+    services.memberships.put(owner, project, &editor.user_id, Role::Viewer).await.expect("membership is saved");
+    let after = services.assignments.get(owner, &id).await.expect("assignments load");
     assert!(after.responsible_for(&standard_process(), &"goals".into()).is_empty());
     assert_eq!(after.version, 2);
-    match services.workflows.execute(&other, &id, complete("goals"), None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected execute to succeed: {error:?}"),
-    };
+    services.workflows.execute(&other, &id, complete("goals"), None).await.expect("workflow command is accepted");
 
     assert!(after.stages[&"planning".into()].consulted.contains(&viewer.user_id));
-    match services.memberships.remove(owner, project, &viewer.user_id).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected remove to succeed: {error:?}"),
-    };
-    let after = match services.assignments.get(owner, &id).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected get to succeed: {error:?}"),
-    };
+    services.memberships.remove(owner, project, &viewer.user_id).await.expect("membership is removed");
+    let after = services.assignments.get(owner, &id).await.expect("assignments load");
     assert!(after.stages[&"planning".into()].consulted.is_empty());
     assert_eq!(after.accountable_for(&"planning".into()), Some(&owner.user_id));
 
     let version = after.version;
-    match services.memberships.put(owner, project, &other.user_id, Role::Owner).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected put to succeed: {error:?}"),
-    };
-    assert_eq!(
-        match services.assignments.get(owner, &id).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected get to succeed: {error:?}"),
-        }
-        .version,
-        version
-    );
+    services.memberships.put(owner, project, &other.user_id, Role::Owner).await.expect("membership is saved");
+    assert_eq!(services.assignments.get(owner, &id).await.expect("assignments load").version, version);
 }
 
 #[tokio::test]
@@ -1582,98 +1015,39 @@ async fn my_work_gathers_assigned_and_open_items_across_my_projects() {
             .collect::<Vec<_>>()
     };
 
-    let mine = match services.work.mine(editor).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected mine to succeed: {error:?}"),
-    };
+    let mine = services.work.mine(editor).await.expect("assigned work loads");
     assert_eq!(mine.len(), 1);
     assert_eq!((mine[0].project.id.clone(), mine[0].workflow.id.clone()), (project.clone(), id.clone()));
     assert_eq!(tasks(&mine), vec!["goals"]);
     assert_eq!(mine[0].work.assigned.len(), 7);
-    let approvals = match services.work.mine(owner).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected mine to succeed: {error:?}"),
-    };
+    let approvals = services.work.mine(owner).await.expect("assigned work loads");
     assert_eq!(approvals[0].work.assigned.len(), 1);
     assert_eq!(approvals[0].work.assigned[0].readiness, Readiness::AfterTasks { remaining: 7 });
-    assert!(
-        match services.work.mine(&other).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected mine to succeed: {error:?}"),
-        }
-        .is_empty()
-    );
-    assert!(
-        match services.work.mine(outsider).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected mine to succeed: {error:?}"),
-        }
-        .is_empty()
-    );
-    let watching = match services.work.mine(viewer).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected mine to succeed: {error:?}"),
-    };
+    assert!(services.work.mine(&other).await.expect("assigned work loads").is_empty());
+    assert!(services.work.mine(outsider).await.expect("assigned work loads").is_empty());
+    let watching = services.work.mine(viewer).await.expect("assigned work loads");
     assert!(watching[0].work.assigned.is_empty() && watching[0].work.open.is_empty());
     assert_eq!(watching[0].work.watching.len(), 1);
 
-    let second = match services.workflows.start(owner, project, &standard_id(), Some("둘째".into())).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected start to succeed: {error:?}"),
-    }
-    .workflow;
-    let open = match services.work.mine(&other).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected mine to succeed: {error:?}"),
-    };
+    let second = services
+        .workflows
+        .start(owner, project, &standard_id(), Some("둘째".into()))
+        .await
+        .expect("workflow starts")
+        .workflow;
+    let open = services.work.mine(&other).await.expect("assigned work loads");
     assert_eq!(open.iter().map(|found| found.workflow.id.clone()).collect::<Vec<_>>(), vec![second.id.clone()]);
     assert_eq!(open[0].work.open.len(), 1);
-    let both = match services.work.mine(editor).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected mine to succeed: {error:?}"),
-    };
+    let both = services.work.mine(editor).await.expect("assigned work loads");
     assert_eq!(both.iter().map(|found| found.workflow.id.clone()).collect::<Vec<_>>(), vec![id.clone(), second.id]);
 
-    assert!(
-        match services.work.mine(&admin_actor()).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected mine to succeed: {error:?}"),
-        }
-        .is_empty()
-    );
+    assert!(services.work.mine(&admin_actor()).await.expect("assigned work loads").is_empty());
 
     let command = Command::CompleteTask { task_id: "goals".into() };
-    match services.workflows.execute(editor, &id, command, None).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected execute to succeed: {error:?}"),
-    };
-    assert_eq!(
-        tasks(&match services.work.mine(editor).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected mine to succeed: {error:?}"),
-        }),
-        vec!["user-research"]
-    );
-    match services.memberships.put(owner, project, &other.user_id, Role::Viewer).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected put to succeed: {error:?}"),
-    };
-    assert!(
-        match services.work.mine(&other).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected mine to succeed: {error:?}"),
-        }
-        .is_empty()
-    );
-    match services.projects.archive(owner, project).await {
-        Ok(value) => value,
-        Err(error) => panic!("expected archive to succeed: {error:?}"),
-    };
-    assert!(
-        match services.work.mine(editor).await {
-            Ok(value) => value,
-            Err(error) => panic!("expected mine to succeed: {error:?}"),
-        }
-        .is_empty()
-    );
+    services.workflows.execute(editor, &id, command, None).await.expect("workflow command is accepted");
+    assert_eq!(tasks(&services.work.mine(editor).await.expect("assigned work loads")), vec!["user-research"]);
+    services.memberships.put(owner, project, &other.user_id, Role::Viewer).await.expect("membership is saved");
+    assert!(services.work.mine(&other).await.expect("assigned work loads").is_empty());
+    services.projects.archive(owner, project).await.expect("project archive state changes");
+    assert!(services.work.mine(editor).await.expect("assigned work loads").is_empty());
 }
