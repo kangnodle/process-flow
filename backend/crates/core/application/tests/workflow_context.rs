@@ -9,7 +9,8 @@ use process_flow_domain::workflow::{Command, Workflow};
 #[test]
 fn malformed_record_errors_follow_version_authority_and_task_rules_even_for_unchanged_commands() {
     let process = standard_process();
-    let workflow = Workflow::start("workflow".into(), "project".into(), process.id().clone(), "Test".into());
+    let workflow = Workflow::start("workflow".into(), "project".into(), process.id().clone(), "Test")
+        .expect("workflow input is valid");
     let assignments = Assignments::default();
     let actor = "user".into();
     let mut context = WorkflowCommandContext {
@@ -55,7 +56,8 @@ fn malformed_record_errors_follow_version_authority_and_task_rules_even_for_unch
 #[test]
 fn bound_workflow_roles_share_command_authorization() {
     let process = standard_process();
-    let workflow = Workflow::start("workflow".into(), "project".into(), process.id().clone(), "Test".into());
+    let workflow = Workflow::start("workflow".into(), "project".into(), process.id().clone(), "Test")
+        .expect("workflow input is valid");
     let mut assignments = Assignments::default();
     assignments.tasks.insert("goals".into(), ["assigned".into()].into());
     assignments.stages.insert(

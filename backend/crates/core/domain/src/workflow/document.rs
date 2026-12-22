@@ -119,6 +119,15 @@ fn safe_url(value: &str) -> bool {
 
 const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_WORKFLOW_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_STORED_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_DOCUMENT_BYTES: usize = 512 * 1024;
+
+pub fn ensure_file_storage(stored_bytes: u64, added_bytes: u64) -> Result<(), RuleViolation> {
+    if stored_bytes.saturating_add(added_bytes) > MAX_STORED_BYTES {
+        return Err(invalid("workflow file history exceeds 64 MiB"));
+    }
+    Ok(())
+}
 
 pub fn decoded_file_size(value: &str) -> Option<u64> {
     let bytes = value.as_bytes();
@@ -208,7 +217,8 @@ pub(super) fn validate_record(
     if let Some(document) = &record.document
         && (document.version != 1
             || document.answers.len() > 100
-            || document.answers.iter().any(|(k, v)| k.len() > 128 || v.len() > 65_536))
+            || document.answers.iter().any(|(k, v)| k.len() > 128 || v.len() > 65_536)
+            || document.answers.values().map(String::len).sum::<usize>() > MAX_DOCUMENT_BYTES)
     {
         return Err(invalid("invalid document version, review status, or answer length"));
     }
@@ -236,4 +246,33 @@ pub(super) fn validate_record(
         return Err(invalid("workflow files exceed 8 MiB"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workflow::TaskDocument;
+
+    #[test]
+    fn stored_files_are_limited_across_the_workflow_history() {
+        assert_eq!(ensure_file_storage(MAX_STORED_BYTES - 1, 1), Ok(()));
+        assert!(ensure_file_storage(MAX_STORED_BYTES, 1).is_err());
+        assert!(ensure_file_storage(u64::MAX, 1).is_err());
+        assert_eq!(ensure_file_storage(MAX_STORED_BYTES, 0), Ok(()));
+    }
+
+    #[test]
+    fn document_answers_are_limited_in_total() {
+        let record = |answers: usize| TaskRecord {
+            document: Some(TaskDocument {
+                version: 1,
+                answers: (0..answers).map(|index| (index.to_string(), "a".repeat(65_536))).collect(),
+                review_status: ReviewStatus::Pending,
+            }),
+            ..TaskRecord::default()
+        };
+        let validate = |record: &TaskRecord| validate_record(&WorkflowState::default(), &"task".into(), record);
+        assert_eq!(validate(&record(8)), Ok(()));
+        assert!(validate(&record(9)).is_err());
+    }
 }

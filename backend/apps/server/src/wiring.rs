@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use process_flow_adapter_embedding::HashingEmbedder;
@@ -47,7 +48,8 @@ pub async fn build_state(config: &AppConfig, storage: Storage) -> Result<(ApiSta
 
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let ids: Arc<dyn IdGenerator> = Arc::new(UuidGenerator);
-    let hasher: Arc<dyn PasswordHasher> = Arc::new(Argon2Hasher);
+    let hashing_slots = std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
+    let hasher: Arc<dyn PasswordHasher> = Arc::new(Argon2Hasher::new(hashing_slots));
 
     let auth = AuthService::new(
         AuthServiceDeps {
@@ -122,7 +124,19 @@ pub async fn build_state(config: &AppConfig, storage: Storage) -> Result<(ApiSta
     let worker = SearchWorker::start(storage, source, record_index, embedder, clock);
     let cookies = CookieSettings { secure: config.cookie_secure };
     Ok((
-        ApiState { auth, cookies, processes, projects, users, memberships, assignments, work, workflows, search },
+        ApiState {
+            auth,
+            cookies,
+            trusted_proxies: config.trusted_proxies.clone(),
+            processes,
+            projects,
+            users,
+            memberships,
+            assignments,
+            work,
+            workflows,
+            search,
+        },
         worker,
     ))
 }

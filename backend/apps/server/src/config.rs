@@ -1,4 +1,5 @@
 use std::fmt;
+use std::net::IpAddr;
 
 use process_flow_adapter_embedding::DEFAULT_DIMENSION;
 use process_flow_adapter_sqlite::SqliteConfig;
@@ -13,6 +14,7 @@ pub struct AppConfig {
     pub lancedb_uri: String,
     pub embedding_dimension: usize,
     pub cookie_secure: bool,
+    pub trusted_proxies: Vec<IpAddr>,
     pub session_ttl_hours: u32,
 }
 
@@ -59,6 +61,12 @@ impl AppConfig {
             return Err(ConfigError { key: "SESSION_TTL_HOURS", message: "0보다 커야 합니다".into() });
         }
 
+        let trusted_proxies = get("TRUSTED_PROXIES", "")
+            .split(',')
+            .filter(|address| !address.trim().is_empty())
+            .map(|address| parse::<IpAddr>("TRUSTED_PROXIES", address).map(|address| address.to_canonical()))
+            .collect::<Result<_, _>>()?;
+
         Ok(Self {
             host: get("APP_HOST", "127.0.0.1"),
             port,
@@ -72,6 +80,7 @@ impl AppConfig {
             lancedb_uri: get("LANCEDB_URI", "data/search.lancedb"),
             embedding_dimension,
             cookie_secure,
+            trusted_proxies,
             session_ttl_hours,
         })
     }
@@ -106,6 +115,7 @@ mod tests {
         assert_eq!(c.allowed_origins, vec!["http://localhost:5173"]);
         assert_eq!(c.lancedb_uri, "data/search.lancedb");
         assert_eq!((c.cookie_secure, c.session_ttl_hours), (false, 168));
+        assert!(c.trusted_proxies.is_empty());
     }
 
     #[test]
@@ -117,6 +127,7 @@ mod tests {
             ("CORS_ALLOWED_ORIGINS", "http://a.test, http://b.test"),
             ("COOKIE_SECURE", "TRUE"),
             ("SESSION_TTL_HOURS", "12"),
+            ("TRUSTED_PROXIES", "10.0.0.1, ::1"),
         ])
         .expect("configuration is valid");
         assert_eq!(c.port, 9000);
@@ -124,6 +135,7 @@ mod tests {
         assert_eq!(c.lancedb_uri, "data/test-search.lancedb");
         assert_eq!(c.allowed_origins.len(), 2);
         assert_eq!((c.cookie_secure, c.session_ttl_hours), (true, 12));
+        assert_eq!(c.trusted_proxies.iter().map(ToString::to_string).collect::<Vec<_>>(), ["10.0.0.1", "::1"]);
     }
 
     #[test]
@@ -132,6 +144,10 @@ mod tests {
         assert_eq!(
             config(&[("EMBEDDING_DIMENSION", "0")]).expect_err("invalid value is rejected").key,
             "EMBEDDING_DIMENSION"
+        );
+        assert_eq!(
+            config(&[("TRUSTED_PROXIES", "proxy.local")]).expect_err("invalid value is rejected").key,
+            "TRUSTED_PROXIES"
         );
         assert_eq!(config(&[("COOKIE_SECURE", "yes")]).expect_err("invalid value is rejected").key, "COOKIE_SECURE");
         assert_eq!(

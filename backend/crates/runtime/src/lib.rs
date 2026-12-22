@@ -1,4 +1,5 @@
 mod access;
+mod attempts;
 pub mod indexing;
 mod use_cases;
 

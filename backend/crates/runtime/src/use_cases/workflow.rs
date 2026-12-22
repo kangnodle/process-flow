@@ -1,10 +1,11 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use process_flow_domain::assignment::Assignments;
 use process_flow_domain::membership::{Permission, Role};
 use process_flow_domain::process::Process;
 use process_flow_domain::user::Actor;
-use process_flow_domain::workflow::{Command, Event, Evidence, FileEvidence, Workflow};
+use process_flow_domain::workflow::{Command, Event, Evidence, FileEvidence, Workflow, ensure_file_storage};
 use process_flow_domain::{ProcessId, ProjectId, RuleViolation, WorkflowId};
 
 use crate::access::{ProjectAccess, Visible, project_not_found};
@@ -16,6 +17,8 @@ use process_flow_application::ports::{
 };
 use process_flow_application::preferences::WorkspacePreferences;
 use process_flow_application::workflow_policy::CommandPlan;
+
+const DEFAULT_NAME: &str = "새 워크플로";
 
 #[derive(Clone)]
 pub struct WorkflowServiceDeps {
@@ -88,8 +91,8 @@ impl WorkflowService {
             )));
         }
         let process = self.load_process(process_id).await?;
-        let name = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| "새 워크플로".into());
-        let workflow = Workflow::start(WorkflowId::new(self.deps.ids.next_id()), project.id, process_id.clone(), name);
+        let name = name.as_deref().filter(|name| !name.trim().is_empty()).unwrap_or(DEFAULT_NAME);
+        let workflow = Workflow::start(WorkflowId::new(self.deps.ids.next_id()), project.id, process_id.clone(), name)?;
         self.deps.workflows.insert(&workflow, self.deps.clock.now_ms()).await?;
         Ok(OpenWorkflow { workflow, process, role, project_archived: false, assignments: Assignments::default() })
     }
@@ -163,6 +166,7 @@ impl WorkflowService {
         let OpenWorkflow { workflow, process, role, assignments, .. } =
             self.open(actor, id, Permission::ExecuteCommand).await?;
         let input = self.check_file_references(id, input).await?;
+        let input = self.check_file_storage(id, input).await?;
         let context = WorkflowCommandContext {
             workflow: &workflow,
             process: &process,
@@ -209,6 +213,22 @@ impl WorkflowService {
         }
         let error = RuleViolation::InvalidRecord("file content is not stored in this workflow".into());
         Ok(ValidatedCommand { validation: CommandValidation::InvalidRecord(error), ..input })
+    }
+
+    async fn check_file_storage(&self, id: &WorkflowId, input: ValidatedCommand) -> AppResult<ValidatedCommand> {
+        if input.files.is_empty() || !matches!(input.validation, CommandValidation::Valid) {
+            return Ok(input);
+        }
+        let mut added: BTreeMap<&str, u64> = input.files.iter().map(|file| (file.digest.as_str(), file.size)).collect();
+        let digests: Vec<&str> = added.keys().copied().collect();
+        for digest in self.deps.workflows.file_sizes(id, &digests).await?.keys() {
+            added.remove(digest.as_str());
+        }
+        let stored_bytes = self.deps.workflows.stored_file_bytes(id).await?;
+        match ensure_file_storage(stored_bytes, added.values().sum()) {
+            Ok(()) => Ok(input),
+            Err(error) => Ok(ValidatedCommand { validation: CommandValidation::InvalidRecord(error), ..input }),
+        }
     }
 
     pub async fn preferences(&self, actor: &Actor, id: &WorkflowId) -> AppResult<WorkspacePreferences> {

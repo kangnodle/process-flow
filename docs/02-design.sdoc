@@ -38,10 +38,10 @@ TITLE: 계정과 프로젝트
 UID: PF-DES-AUTH
 TITLE: 인증 정책과 쿠키 경계
 STATEMENT: >>>
-인증 컨텍스트는 주입된 시각으로 로그인 시도와 세션 만료를 판단한다. 런타임은 해싱·세션·사용자 포트를 호출한다. HTTP 어댑터는 pf_session 쿠키에 HttpOnly와 SameSite=Lax를 적용하고 설정에 따라 Secure를 적용한다. 활동에 따라 세션 만료를 연장하고 갱신 쿠키를 반환한다.
+인증 컨텍스트는 주입된 시각으로 인증 시도와 세션 만료를 판단한다. 런타임은 비밀번호를 확인하기 전에 접속 주소별, 계정별 시도 횟수를 함께 차감한다. HTTP 어댑터는 신뢰하는 프록시가 전달한 주소만 접속 주소로 쓴다. 런타임은 해싱·세션·사용자 포트를 호출한다. HTTP 어댑터는 pf_session 쿠키에 HttpOnly와 SameSite=Lax를 적용하고 설정에 따라 Secure를 적용한다. 활동에 따라 세션 만료를 연장하고 갱신 쿠키를 반환한다.
 <<<
 VERIFICATION: >>>
-최초 설정 후 재설정을 거부하는지, 로그인·로그아웃·비밀번호 변경과 세션 만료·연장이 동작하는지, 반복 실패 후 429를 반환하는지 확인한다.
+최초 설정 후 재설정을 거부하는지, 로그인·로그아웃·비밀번호 변경과 세션 만료·연장이 동작하는지, 반복 실패와 동시 실패 후 429를 반환하는지, 다른 접속 주소의 로그인이 유지되는지 확인한다.
 <<<
 RELATIONS:
 - TYPE: Parent
@@ -52,6 +52,12 @@ RELATIONS:
 - TYPE: File
   ROLE: Implementation
   PATH: backend/crates/runtime/src/use_cases/auth.rs
+- TYPE: File
+  ROLE: Implementation
+  PATH: backend/crates/runtime/src/attempts.rs
+- TYPE: File
+  ROLE: Implementation
+  PATH: backend/crates/adapters/api/src/client.rs
 - TYPE: File
   ROLE: Implementation
   PATH: backend/crates/adapters/api/src/session.rs
@@ -72,7 +78,7 @@ RELATIONS:
 UID: PF-DES-USERS
 TITLE: 사용자 컨텍스트와 저장소 제약
 STATEMENT: >>>
-사용자 컨텍스트가 입력과 관리자 권한을 판단하고 런타임이 사용자 저장소와 인증 서비스를 조합한다. SQLite는 고유 이메일을 강제하고 사용자 상태를 보존한다.
+사용자 컨텍스트가 입력과 관리자 권한을 판단하고 런타임이 사용자 저장소와 인증 서비스를 조합한다. SQLite는 고유 이메일을 강제하고 사용자 상태를 보존하며, 사용자 갱신과 마지막 관리자 검사를 한 트랜잭션으로 처리한다.
 <<<
 VERIFICATION: >>>
 관리자와 일반 사용자의 변경 요청, 중복 이메일, 비활성 필터, 마지막 관리자 보호를 검증한다.
@@ -324,7 +330,7 @@ RELATIONS:
 UID: PF-DES-EVIDENCE
 TITLE: 증빙 타입과 검증 경계
 STATEMENT: >>>
-도메인은 링크와 파일의 메타데이터를 구분한다. 브라우저 어댑터가 파일을 읽고 저장된 첨부의 다운로드를 제공한다. 서버는 고유 증빙 ID, URL, 파일명, base64 및 누적 크기를 검사한다. 파일 내용은 저장할 때 한 번 올리고 이후에는 해시로 참조한다. 서버는 해당 워크플로에 저장되지 않은 해시를 거부하며, 프로젝트 조회 권한을 확인한 뒤 내용을 따로 제공한다. HTTP JSON 본문은 16 MiB로 제한한다.
+도메인은 링크와 파일의 메타데이터를 구분한다. 브라우저 어댑터가 파일을 읽고 저장된 첨부의 다운로드를 제공한다. 서버는 고유 증빙 ID, URL, 파일명, base64 및 누적 크기를 검사한다. 파일 내용은 저장할 때 한 번 올리고 이후에는 해시로 참조한다. 서버는 해당 워크플로에 저장되지 않은 해시를 거부하며, 프로젝트 조회 권한을 확인한 뒤 내용을 따로 제공한다. 새 파일을 저장하기 전에 보존 중인 파일 용량을 합산하며, 워크플로 버전 검사가 동시 업로드의 한도 초과를 막는다. HTTP JSON 본문은 명령 16 MiB, 인증 16 KiB, 나머지 1 MiB로 제한한다.
 <<<
 VERIFICATION: >>>
 유효하지 않은 증빙 거부, 파일 교체의 누적 크기 계산, 서버 저장·조회, 파일 읽기 중 완료 차단과 다운로드를 검증한다.

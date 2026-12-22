@@ -9,11 +9,13 @@ use serde_json::{Value, json};
 
 const ADMIN_EMAIL: &str = "root@example.com";
 const PASSWORD: &str = "password1";
+const PROXY: [u8; 4] = [10, 0, 0, 1];
 
 fn api_state(services: &InMemoryServices) -> ApiState {
     ApiState {
         auth: services.auth.clone(),
         cookies: CookieSettings::default(),
+        trusted_proxies: vec![PROXY.into()],
         processes: services.processes.clone(),
         projects: services.projects.clone(),
         users: services.users.clone(),
@@ -239,6 +241,37 @@ async fn workflow_lifecycle_over_http() {
     )
     .await;
     assert_eq!(list.as_array().expect("response body is an array").len(), 1);
+}
+
+#[actix_web::test]
+async fn request_bodies_are_limited_by_route() {
+    let app = app!();
+    let padded = |body: Value, bytes: usize| format!("{body}{}", " ".repeat(bytes));
+    let post = |uri: &str, body: String| {
+        test::TestRequest::post()
+            .uri(uri)
+            .insert_header(("Content-Type", "application/json"))
+            .cookie(admin_cookie())
+            .set_payload(body)
+            .to_request()
+    };
+    let login = json!({ "email": ADMIN_EMAIL, "password": PASSWORD });
+    let project = json!({ "name": "테스트" });
+    let command = json!({ "command": { "type": "completeTask", "taskId": "goals" } });
+    let accepted = [
+        (post("/api/v1/auth/login", padded(login.clone(), 8 * 1024)), StatusCode::OK),
+        (post("/api/v1/projects", padded(project.clone(), 512 * 1024)), StatusCode::CREATED),
+        (post("/api/v1/workflows/x/commands", padded(command, 8 * 1024 * 1024)), StatusCode::NOT_FOUND),
+    ];
+    for (request, status) in accepted {
+        assert_eq!(test::call_service(&app, request).await.status(), status);
+    }
+    for (uri, body) in
+        [("/api/v1/auth/login", padded(login, 16 * 1024)), ("/api/v1/projects", padded(project, 1024 * 1024))]
+    {
+        let rejected = test::call_service(&app, post(uri, body)).await;
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    }
 }
 
 #[actix_web::test]
@@ -752,6 +785,34 @@ async fn repeated_login_failures_get_429() {
     assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
     let body: Value = test::read_body_json(blocked).await;
     assert_eq!(body["error"]["code"], "tooManyAttempts");
+}
+
+#[actix_web::test]
+async fn login_limits_follow_the_client_address_reported_by_a_trusted_proxy() {
+    let app = app!();
+    let login = |peer: [u8; 4], forwarded: &str, password: &str| {
+        test::TestRequest::post()
+            .uri("/api/v1/auth/login")
+            .peer_addr((peer, 40000).into())
+            .insert_header(("X-Forwarded-For", forwarded))
+            .set_json(json!({ "email": ADMIN_EMAIL, "password": password }))
+            .to_request()
+    };
+    let direct = [203, 0, 113, 50];
+    for attempt in 0..10 {
+        let spoofed = format!("198.51.100.{attempt}");
+        for request in [
+            login(PROXY, &format!("{spoofed}, 203.0.113.1"), "wrong-password"),
+            login(direct, &spoofed, "wrong-password"),
+        ] {
+            assert_eq!(test::call_service(&app, request).await.status(), StatusCode::UNAUTHORIZED);
+        }
+    }
+    for blocked in [login(PROXY, "198.51.100.99, 203.0.113.1", PASSWORD), login(direct, "198.51.100.99", PASSWORD)] {
+        assert_eq!(test::call_service(&app, blocked).await.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+    let other = login(PROXY, "203.0.113.2", PASSWORD);
+    assert_eq!(test::call_service(&app, other).await.status(), StatusCode::OK);
 }
 
 #[actix_web::test]

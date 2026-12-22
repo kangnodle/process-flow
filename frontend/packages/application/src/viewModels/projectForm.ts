@@ -1,5 +1,7 @@
 export const PROJECT_NAME_MAX = 100;
 export const PROJECT_DESCRIPTION_MAX = 2000;
+export const WORKFLOW_NAME_MAX = 100;
+export const REWORK_REASON_MAX = 2000;
 
 export interface ProjectFormIssues {
   readonly name?: 'required' | 'tooLong';

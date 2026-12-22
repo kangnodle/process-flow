@@ -35,6 +35,7 @@ pub trait WorkflowRepository: Send + Sync {
     async fn origin(&self, id: &WorkflowId) -> RepoResult<Option<WorkflowOrigin>>;
     async fn file(&self, id: &WorkflowId, digest: &str) -> RepoResult<Option<EvidenceFile>>;
     async fn file_sizes(&self, id: &WorkflowId, digests: &[&str]) -> RepoResult<BTreeMap<String, u64>>;
+    async fn stored_file_bytes(&self, id: &WorkflowId) -> RepoResult<u64>;
     async fn list(&self, project_id: Option<&ProjectId>) -> RepoResult<Vec<Workflow>>;
     async fn list_in(&self, project_ids: &[ProjectId]) -> RepoResult<Vec<Workflow>> {
         let all = self.list(None).await?;

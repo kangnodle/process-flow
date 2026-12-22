@@ -12,7 +12,7 @@ process-flow-application.workspace = true
 argon2.workspace = true
 async-trait.workspace = true
 sha2.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 uuid.workspace = true
 
 [dev-dependencies]

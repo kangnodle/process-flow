@@ -1,12 +1,11 @@
-use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
 use process_flow_domain::UserId;
 use process_flow_domain::user::{Actor, PASSWORD_MAX_CHARS, User, UserPatch, normalize_email, validate_password};
 
-use process_flow_application::contexts::auth::{
-    FailureWindow, SessionDecision, ThrottleSettings, failure_is_recent, next_failure, session_decision, throttled,
-};
+use crate::attempts::{AttemptKey, AttemptLimiter};
+use process_flow_application::contexts::auth::{SessionDecision, ThrottleSettings, client_network, session_decision};
 use process_flow_application::error::{AppResult, ApplicationError, RepositoryError};
 use process_flow_application::ports::{
     Clock, CredentialRepository, IdGenerator, PasswordHasher, Session, SessionRepository, TokenGenerator,
@@ -14,18 +13,24 @@ use process_flow_application::ports::{
 };
 
 const DUMMY_PASSWORD: &str = "process-flow-dummy-password";
-const MAX_TRACKED_EMAILS: usize = 10_000;
+const ATTEMPT_WINDOW_MS: i64 = 15 * 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuthSettings {
     pub session_ttl_ms: i64,
-    pub max_failures: u32,
-    pub failure_window_ms: i64,
+    pub client_login: ThrottleSettings,
+    pub account_login: ThrottleSettings,
+    pub password_change: ThrottleSettings,
 }
 
 impl Default for AuthSettings {
     fn default() -> Self {
-        Self { session_ttl_ms: 7 * 24 * 60 * 60 * 1000, max_failures: 10, failure_window_ms: 15 * 60 * 1000 }
+        Self {
+            session_ttl_ms: 7 * 24 * 60 * 60 * 1000,
+            client_login: ThrottleSettings { max_attempts: 10, window_ms: ATTEMPT_WINDOW_MS },
+            account_login: ThrottleSettings { max_attempts: 100, window_ms: ATTEMPT_WINDOW_MS },
+            password_change: ThrottleSettings { max_attempts: 10, window_ms: ATTEMPT_WINDOW_MS },
+        }
     }
 }
 
@@ -69,7 +74,7 @@ impl Authenticated {
 pub struct AuthService {
     deps: AuthServiceDeps,
     settings: AuthSettings,
-    failures: Arc<Mutex<HashMap<String, FailureWindow>>>,
+    attempts: Arc<AttemptLimiter>,
     dummy_hash: Arc<Mutex<Option<String>>>,
 }
 
@@ -81,7 +86,7 @@ impl std::fmt::Debug for AuthService {
 
 impl AuthService {
     pub fn new(deps: AuthServiceDeps, settings: AuthSettings) -> Self {
-        Self { deps, settings, failures: Arc::default(), dummy_hash: Arc::default() }
+        Self { deps, settings, attempts: Arc::default(), dummy_hash: Arc::default() }
     }
 
     pub fn session_ttl_ms(&self) -> i64 {
@@ -89,7 +94,7 @@ impl AuthService {
     }
 
     pub async fn setup_required(&self) -> AppResult<bool> {
-        Ok(!self.deps.users.has_admin().await?)
+        Ok(!self.deps.users.setup_completed().await?)
     }
 
     pub async fn setup(&self, email: &str, name: &str, password: &str) -> AppResult<SessionGrant> {
@@ -126,13 +131,17 @@ impl AuthService {
         }
     }
 
-    pub async fn login(&self, email: &str, password: &str) -> AppResult<SessionGrant> {
+    pub async fn login(&self, email: &str, password: &str, client: Option<IpAddr>) -> AppResult<SessionGrant> {
         let Ok(email) = normalize_email(email) else { return Err(ApplicationError::InvalidCredentials) };
-        self.ensure_not_throttled(&email)?;
         if password.chars().count() > PASSWORD_MAX_CHARS {
-            self.record_failure(&email)?;
             return Err(ApplicationError::InvalidCredentials);
         }
+        let from_client = AttemptKey::LoginFromClient { email: email.clone(), client: client.map(client_network) };
+        let to_account = AttemptKey::LoginToAccount { email: email.clone() };
+        self.attempts.reserve(
+            &[(&from_client, self.settings.client_login), (&to_account, self.settings.account_login)],
+            self.deps.clock.now_ms(),
+        )?;
 
         let user = self.deps.users.find_by_email(&email).await?.filter(|user| user.active);
         let stored = match &user {
@@ -150,17 +159,11 @@ impl AuthService {
 
         match user {
             Some(user) if verified => {
-                match self.failures.lock() {
-                    Ok(guard) => guard,
-                    Err(_) => return Err(ApplicationError::External("로그인 실패 기록 잠금이 손상되었습니다".into())),
-                }
-                .remove(&email);
+                self.attempts.clear(&from_client)?;
+                self.attempts.refund(&to_account)?;
                 self.grant(user).await
             }
-            _ => {
-                self.record_failure(&email)?;
-                Err(ApplicationError::InvalidCredentials)
-            }
+            _ => Err(ApplicationError::InvalidCredentials),
         }
     }
 
@@ -191,6 +194,8 @@ impl AuthService {
 
     pub async fn change_password(&self, actor: &Actor, token: &str, current: &str, new: &str) -> AppResult<()> {
         validate_password(new)?;
+        let attempt = AttemptKey::PasswordChange { user_id: actor.user_id.clone() };
+        self.attempts.reserve(&[(&attempt, self.settings.password_change)], self.deps.clock.now_ms())?;
         let stored = self.deps.credentials.find(&actor.user_id).await?;
         let matches = match stored {
             Some(hash) if current.chars().count() <= PASSWORD_MAX_CHARS => {
@@ -201,6 +206,7 @@ impl AuthService {
         if !matches {
             return Err(ApplicationError::Invalid("지금 비밀번호가 올바르지 않습니다".into()));
         }
+        self.attempts.clear(&attempt)?;
         let hash = self.deps.hasher.hash(new).await.map_err(ApplicationError::External)?;
         self.deps.credentials.put(&actor.user_id, &hash, self.deps.clock.now_ms()).await?;
         self.deps.sessions.remove_for_user(&actor.user_id, Some(&self.deps.tokens.digest(token))).await?;
@@ -234,41 +240,6 @@ impl AuthService {
         } = Some(hash.clone());
         Ok(hash)
     }
-
-    fn ensure_not_throttled(&self, email: &str) -> AppResult<()> {
-        let now = self.deps.clock.now_ms();
-        let failures = match self.failures.lock() {
-            Ok(guard) => guard,
-            Err(_) => return Err(ApplicationError::External("로그인 실패 기록 잠금이 손상되었습니다".into())),
-        };
-        if throttled(failures.get(email).copied(), self.throttle_settings(), now) {
-            Err(ApplicationError::TooManyAttempts)
-        } else {
-            Ok(())
-        }
-    }
-
-    fn throttle_settings(&self) -> ThrottleSettings {
-        ThrottleSettings {
-            max_failures: self.settings.max_failures,
-            failure_window_ms: self.settings.failure_window_ms,
-        }
-    }
-
-    fn record_failure(&self, email: &str) -> AppResult<()> {
-        let now = self.deps.clock.now_ms();
-        let settings = self.throttle_settings();
-        let mut failures = match self.failures.lock() {
-            Ok(guard) => guard,
-            Err(_) => return Err(ApplicationError::External("로그인 실패 기록 잠금이 손상되었습니다".into())),
-        };
-        if failures.len() >= MAX_TRACKED_EMAILS {
-            failures.retain(|_, entry| failure_is_recent(*entry, settings, now));
-        }
-        let next = next_failure(failures.get(email).copied(), settings, now);
-        failures.insert(email.to_owned(), next);
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -276,14 +247,33 @@ mod tests {
     use super::*;
     use process_flow_testing::{FixedClock, InMemoryStore, PlainHasher, SequentialIds, SequentialTokens};
 
+    #[derive(Debug)]
+    struct YieldingHasher;
+
+    #[async_trait::async_trait]
+    impl PasswordHasher for YieldingHasher {
+        async fn hash(&self, password: &str) -> Result<String, String> {
+            PlainHasher.hash(password).await
+        }
+
+        async fn verify(&self, password: &str, hash: &str) -> Result<bool, String> {
+            tokio::task::yield_now().await;
+            PlainHasher.verify(password, hash).await
+        }
+    }
+
     fn auth_service() -> AuthService {
+        auth_service_with(Arc::new(PlainHasher))
+    }
+
+    fn auth_service_with(hasher: Arc<dyn PasswordHasher>) -> AuthService {
         let store = Arc::new(InMemoryStore::default());
         AuthService::new(
             AuthServiceDeps {
                 users: store.clone(),
                 credentials: store.clone(),
                 sessions: store,
-                hasher: Arc::new(PlainHasher),
+                hasher,
                 tokens: Arc::new(SequentialTokens::default()),
                 clock: Arc::new(FixedClock::default()),
                 ids: Arc::new(SequentialIds::default()),
@@ -301,10 +291,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn poisoned_failures_reject_login_without_panicking() {
+    async fn poisoned_attempts_reject_login_without_panicking() {
         let auth = auth_service();
-        poison(&auth.failures);
-        assert!(matches!(auth.login("user@example.com", "password1").await, Err(ApplicationError::External(_))));
+        poison(&auth.attempts.windows);
+        assert!(matches!(auth.login("user@example.com", "password1", None).await, Err(ApplicationError::External(_))));
+    }
+
+    #[tokio::test]
+    async fn concurrent_guesses_cannot_exceed_the_attempt_limit() {
+        let auth = auth_service_with(Arc::new(YieldingHasher));
+        let grant = auth.setup("root@example.com", "Root", "password1").await.expect("administrator is set up");
+        let actor = grant.user.actor();
+        let mut logins = tokio::task::JoinSet::new();
+        let mut changes = tokio::task::JoinSet::new();
+        for _ in 0..50 {
+            let login = auth.clone();
+            logins.spawn(async move { login.login("root@example.com", "wrong-password", None).await.err() });
+            let (change, actor, token) = (auth.clone(), actor.clone(), grant.token.clone());
+            changes.spawn(async move { change.change_password(&actor, &token, "wrong-password", "password2").await });
+        }
+        let verified_logins = logins.join_all().await;
+        let verified_changes = changes.join_all().await;
+        let verified = verified_logins.iter().filter(|e| matches!(e, Some(ApplicationError::InvalidCredentials)));
+        assert_eq!(verified.count(), 10);
+        let verified = verified_changes.iter().filter(|result| matches!(result, Err(ApplicationError::Invalid(_))));
+        assert_eq!(verified.count(), 10);
     }
 
     #[tokio::test]

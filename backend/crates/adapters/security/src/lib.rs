@@ -1,11 +1,36 @@
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
 use argon2::password_hash::SaltString;
 use argon2::{Argon2, PasswordHash, PasswordHasher as _, PasswordVerifier as _};
 use async_trait::async_trait;
 use process_flow_application::ports::{PasswordHasher, TokenGenerator};
 use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
 
-#[derive(Debug, Default, Clone, Copy)]
-pub struct Argon2Hasher;
+#[derive(Debug, Clone)]
+pub struct Argon2Hasher {
+    permits: Arc<Semaphore>,
+}
+
+impl Argon2Hasher {
+    pub fn new(max_concurrency: NonZeroUsize) -> Self {
+        Self { permits: Arc::new(Semaphore::new(max_concurrency.get())) }
+    }
+
+    async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let permit = self.permits.clone().acquire_owned().await.map_err(|e| e.to_string())?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            work()
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+}
 
 fn hash_blocking(password: &str) -> Result<String, String> {
     let salt = SaltString::encode_b64(uuid::Uuid::new_v4().as_bytes()).map_err(|e| e.to_string())?;
@@ -25,12 +50,12 @@ fn verify_blocking(password: &str, hash: &str) -> Result<bool, String> {
 impl PasswordHasher for Argon2Hasher {
     async fn hash(&self, password: &str) -> Result<String, String> {
         let password = password.to_owned();
-        tokio::task::spawn_blocking(move || hash_blocking(&password)).await.map_err(|e| e.to_string())?
+        self.run(move || hash_blocking(&password)).await
     }
 
     async fn verify(&self, password: &str, hash: &str) -> Result<bool, String> {
         let (password, hash) = (password.to_owned(), hash.to_owned());
-        tokio::task::spawn_blocking(move || verify_blocking(&password, &hash)).await.map_err(|e| e.to_string())?
+        self.run(move || verify_blocking(&password, &hash)).await
     }
 }
 
@@ -53,7 +78,7 @@ mod tests {
 
     #[tokio::test]
     async fn passwords_are_salted_and_verified() {
-        let hasher = Argon2Hasher;
+        let hasher = Argon2Hasher::new(NonZeroUsize::MIN);
         let first = hasher.hash("password1").await.expect("password hashing completes");
         let second = hasher.hash("password1").await.expect("password hashing completes");
         assert!(first.starts_with("$argon2id$"), "{first}");
@@ -61,6 +86,21 @@ mod tests {
         assert_eq!(hasher.verify("password1", &first).await, Ok(true));
         assert_eq!(hasher.verify("password2", &first).await, Ok(false));
         assert!(hasher.verify("password1", "not-a-hash").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn hashing_waits_for_a_free_slot() {
+        let hasher = Argon2Hasher::new(NonZeroUsize::MIN);
+        let occupied = hasher.permits.clone().acquire_owned().await.expect("hashing slot is available");
+        let mut waiting = hasher.hash("password1");
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("hashing started without a free slot"),
+            () = tokio::task::yield_now() => {}
+        }
+        drop(occupied);
+        waiting.await.expect("password hashing completes");
+        assert_eq!(hasher.permits.available_permits(), 1);
     }
 
     #[test]

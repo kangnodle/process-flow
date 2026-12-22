@@ -1,7 +1,8 @@
 use async_trait::async_trait;
+use process_flow_application::RepositoryError;
 use process_flow_application::ports::{CredentialRepository, RepoResult, UserRepository};
 use process_flow_domain::UserId;
-use process_flow_domain::user::User;
+use process_flow_domain::user::{User, ensure_admin_remains};
 use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::schema::{backend, encode, integer, require_version, stored_integer, write_error};
@@ -40,11 +41,26 @@ impl UserRow {
     }
 }
 
-async fn has_active_admin(connection: &mut SqliteConnection) -> RepoResult<bool> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE active = 1 AND is_admin = 1)")
-        .fetch_one(connection)
-        .await
-        .map_err(backend)
+async fn is_setup_completed(connection: &mut SqliteConnection) -> RepoResult<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM auth_setup)
+             OR EXISTS(SELECT 1 FROM users WHERE active = 1 AND is_admin = 1)",
+    )
+    .fetch_one(connection)
+    .await
+    .map_err(backend)
+}
+
+async fn active_admins(connection: &mut SqliteConnection) -> RepoResult<Vec<User>> {
+    sqlx::query_as::<_, UserRow>(
+        "SELECT id, email, name, active, is_admin, version FROM users WHERE active = 1 AND is_admin = 1",
+    )
+    .fetch_all(connection)
+    .await
+    .map_err(backend)?
+    .into_iter()
+    .map(UserRow::into_domain)
+    .collect()
 }
 
 async fn put_credential(
@@ -122,14 +138,14 @@ impl UserRepository for SqliteUserStore {
         .collect()
     }
 
-    async fn has_admin(&self) -> RepoResult<bool> {
+    async fn setup_completed(&self) -> RepoResult<bool> {
         let mut connection = self.pool.acquire().await.map_err(backend)?;
-        has_active_admin(&mut connection).await
+        is_setup_completed(&mut connection).await
     }
 
     async fn save_first_admin(&self, user: &User, password_hash: &str, now_ms: i64) -> RepoResult<bool> {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(backend)?;
-        if has_active_admin(&mut transaction).await? {
+        if is_setup_completed(&mut transaction).await? {
             transaction.rollback().await.map_err(backend)?;
             return Ok(false);
         }
@@ -151,16 +167,12 @@ impl UserRepository for SqliteUserStore {
         .await
         .map_err(|error| write_error(error, &user.email))?;
         put_credential(&mut transaction, &user.id, password_hash, now_ms).await?;
-        sqlx::query(
-            "INSERT INTO auth_setup (singleton, user_id, created_at_ms) VALUES (1, ?, ?)
-             ON CONFLICT (singleton) DO UPDATE SET
-                 user_id = excluded.user_id, created_at_ms = excluded.created_at_ms",
-        )
-        .bind(user.id.as_str())
-        .bind(now_ms)
-        .execute(&mut *transaction)
-        .await
-        .map_err(backend)?;
+        sqlx::query("INSERT INTO auth_setup (singleton, user_id, created_at_ms) VALUES (1, ?, ?)")
+            .bind(user.id.as_str())
+            .bind(now_ms)
+            .execute(&mut *transaction)
+            .await
+            .map_err(backend)?;
         transaction.commit().await.map_err(backend)?;
         Ok(true)
     }
@@ -180,6 +192,8 @@ impl UserRepository for SqliteUserStore {
     }
 
     async fn update(&self, user: &User, expected_version: u64, updated_at_ms: i64) -> RepoResult<()> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(backend)?;
+        let admins = active_admins(&mut transaction).await?;
         let result = sqlx::query(
             "UPDATE users SET email = ?, name = ?, active = ?, is_admin = ?, version = ?, updated_at_ms = ?
              WHERE id = ? AND version = ?",
@@ -192,10 +206,12 @@ impl UserRepository for SqliteUserStore {
         .bind(updated_at_ms)
         .bind(user.id.as_str())
         .bind(i64::try_from(expected_version).unwrap_or(-1))
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await
         .map_err(|error| write_error(error, &user.email))?;
-        require_version(result, expected_version)
+        require_version(result, expected_version)?;
+        ensure_admin_remains(&admins, user).map_err(|_| RepositoryError::LastAdmin)?;
+        transaction.commit().await.map_err(backend)
     }
 }
 

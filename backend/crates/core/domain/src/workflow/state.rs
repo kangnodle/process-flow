@@ -6,6 +6,9 @@ use crate::process::Process;
 
 use super::phase::Phase;
 
+pub const WORKFLOW_NAME_MAX_CHARS: usize = 100;
+pub const REWORK_REASON_MAX_CHARS: usize = 2000;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaskRecord {
     pub link: String,
@@ -103,6 +106,24 @@ pub struct Rework {
     pub reason: String,
 }
 
+pub(super) fn validate_rework_reason(reason: &str) -> Result<(), DomainError> {
+    if reason.chars().count() > REWORK_REASON_MAX_CHARS {
+        return Err(DomainError::InvalidWorkflow(format!("재작업 사유는 {REWORK_REASON_MAX_CHARS}자 이하여야 합니다")));
+    }
+    Ok(())
+}
+
+fn normalize_name(name: &str) -> Result<String, DomainError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(DomainError::InvalidWorkflow("이름이 비어 있습니다".into()));
+    }
+    if name.chars().count() > WORKFLOW_NAME_MAX_CHARS {
+        return Err(DomainError::InvalidWorkflow(format!("이름은 {WORKFLOW_NAME_MAX_CHARS}자 이하여야 합니다")));
+    }
+    Ok(name.to_owned())
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkflowState {
     pub phase: Phase,
@@ -156,11 +177,41 @@ pub struct Workflow {
 }
 
 impl Workflow {
-    pub fn start(id: WorkflowId, project_id: ProjectId, process_id: ProcessId, name: String) -> Self {
-        Self { id, project_id, process_id, name, state: WorkflowState::default(), version: 0 }
+    pub fn start(
+        id: WorkflowId,
+        project_id: ProjectId,
+        process_id: ProcessId,
+        name: &str,
+    ) -> Result<Self, DomainError> {
+        let name = normalize_name(name)?;
+        Ok(Self { id, project_id, process_id, name, state: WorkflowState::default(), version: 0 })
     }
 
     pub fn with_state(&self, state: WorkflowState) -> Self {
         Self { state, version: self.version + 1, ..self.clone() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start(name: &str) -> Result<Workflow, DomainError> {
+        Workflow::start("w".into(), "p".into(), "process".into(), name)
+    }
+
+    #[test]
+    fn names_are_trimmed_and_limited() {
+        let longest = "가".repeat(WORKFLOW_NAME_MAX_CHARS);
+        assert_eq!(start(&format!(" {longest} ")).expect("workflow name is valid").name, longest);
+        assert!(matches!(start(&format!("{longest}가")), Err(DomainError::InvalidWorkflow(_))));
+        assert!(matches!(start("  "), Err(DomainError::InvalidWorkflow(_))));
+    }
+
+    #[test]
+    fn rework_reasons_are_limited() {
+        let longest = "가".repeat(REWORK_REASON_MAX_CHARS);
+        assert_eq!(validate_rework_reason(&longest), Ok(()));
+        assert!(matches!(validate_rework_reason(&format!("{longest}가")), Err(DomainError::InvalidWorkflow(_))));
     }
 }

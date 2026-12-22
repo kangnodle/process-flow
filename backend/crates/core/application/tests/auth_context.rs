@@ -1,15 +1,28 @@
+use std::net::IpAddr;
+
 use process_flow_application::contexts::auth::{
-    FailureWindow, SessionDecision, ThrottleSettings, next_failure, session_decision, throttled,
+    AttemptWindow, SessionDecision, ThrottleSettings, client_network, refund_attempt, reserve_attempt, session_decision,
 };
 
 #[test]
-fn throttle_window_expires_at_its_exact_boundary() {
-    let settings = ThrottleSettings { max_failures: 3, failure_window_ms: 100 };
-    let failures = FailureWindow { count: 3, window_started_ms: 10 };
-    assert!(throttled(Some(failures), settings, 109));
-    assert!(!throttled(Some(failures), settings, 110));
-    assert_eq!(next_failure(Some(failures), settings, 110), FailureWindow { count: 1, window_started_ms: 110 });
-    assert_eq!(next_failure(Some(failures), settings, 109), FailureWindow { count: 4, window_started_ms: 10 });
+fn attempts_are_reserved_up_to_the_limit_until_the_window_expires() {
+    let settings = ThrottleSettings { max_attempts: 3, window_ms: 100 };
+    let window = |count| AttemptWindow { count, started_ms: 10 };
+    assert_eq!(reserve_attempt(None, settings, 10), Some(window(1)));
+    assert_eq!(reserve_attempt(Some(window(2)), settings, 109), Some(window(3)));
+    assert_eq!(reserve_attempt(Some(window(3)), settings, 109), None);
+    assert_eq!(reserve_attempt(Some(window(3)), settings, 110), Some(AttemptWindow { count: 1, started_ms: 110 }));
+    assert_eq!(refund_attempt(window(3)), window(2));
+    assert_eq!(refund_attempt(window(0)), window(0));
+}
+
+#[test]
+fn ipv6_clients_are_grouped_by_their_64_bit_network() {
+    let network = |value: &str| client_network(value.parse::<IpAddr>().expect("IP address is valid"));
+    assert_eq!(network("2001:db8:1:2:3:4:5:6"), network("2001:db8:1:2::1"));
+    assert_ne!(network("2001:db8:1:2::1"), network("2001:db8:1:3::1"));
+    assert_eq!(network("::ffff:203.0.113.9"), network("203.0.113.9"));
+    assert_ne!(network("203.0.113.9"), network("203.0.113.10"));
 }
 
 #[test]

@@ -13,7 +13,7 @@ use crate::search_store::replace_job;
 use crate::workflow_data::{
     TaskRecordRow, decode_phase, encode_phase, event_payload, task_document_json, task_evidence_json,
 };
-use crate::workflow_files::{find_file, find_file_sizes, preserve_file};
+use crate::workflow_files::{find_file, find_file_sizes, preserve_file, sum_file_sizes};
 
 const WORKFLOW_FIELDS: &str = "id, project_id, process_id, name, phase_kind, phase_stage, phase_completed,
     rework_until, rework_reason, version";
@@ -231,6 +231,10 @@ impl WorkflowRepository for SqliteWorkflowStore {
 
     async fn file_sizes(&self, id: &WorkflowId, digests: &[&str]) -> RepoResult<BTreeMap<String, u64>> {
         find_file_sizes(&self.pool, id, digests).await
+    }
+
+    async fn stored_file_bytes(&self, id: &WorkflowId) -> RepoResult<u64> {
+        sum_file_sizes(&self.pool, id).await
     }
 
     async fn list(&self, project_id: Option<&ProjectId>) -> RepoResult<Vec<Workflow>> {

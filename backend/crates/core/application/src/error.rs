@@ -7,6 +7,8 @@ pub enum RepositoryError {
     VersionConflict { expected: u64 },
     #[error("이미 있는 항목입니다: {0}")]
     AlreadyExists(String),
+    #[error("활성 관리자가 한 명 이상 남아야 합니다")]
+    LastAdmin,
     #[error("저장된 데이터가 손상되었습니다: {0}")]
     Corrupted(String),
     #[error("저장소 오류: {0}")]
@@ -29,7 +31,7 @@ pub enum ApplicationError {
     Unauthenticated,
     #[error("이메일 또는 비밀번호가 올바르지 않습니다")]
     InvalidCredentials,
-    #[error("로그인 시도가 너무 많습니다. 잠시 뒤에 다시 시도하세요")]
+    #[error("시도가 너무 많습니다. 잠시 뒤에 다시 시도하세요")]
     TooManyAttempts,
     #[error("권한이 없습니다: {0}")]
     Forbidden(String),
@@ -62,7 +64,8 @@ impl From<DomainError> for ApplicationError {
             | DomainError::InvalidProject(_)
             | DomainError::InvalidUser(_)
             | DomainError::InvalidPassword(_)
-            | DomainError::InvalidAssignment(_) => Self::Invalid(error.to_string()),
+            | DomainError::InvalidAssignment(_)
+            | DomainError::InvalidWorkflow(_) => Self::Invalid(error.to_string()),
         }
     }
 }

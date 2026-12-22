@@ -2,7 +2,7 @@ use crate::process::Process;
 
 use super::command::{Command, CommandError, Decision, Event};
 use super::document::{require_document, validate_record};
-use super::state::{Rework, TaskRecord, WorkflowState};
+use super::state::{Rework, TaskRecord, WorkflowState, validate_rework_reason};
 use crate::error::RuleViolation;
 
 pub fn decide(process: &Process, state: &WorkflowState, command: &Command) -> Result<Decision, CommandError> {
@@ -52,6 +52,7 @@ pub fn decide(process: &Process, state: &WorkflowState, command: &Command) -> Re
             if reason.is_empty() {
                 return Err(RuleViolation::ReworkReasonRequired.into());
             }
+            validate_rework_reason(reason)?;
             let (phase, revoked) = state.phase.rewind_to(process, task)?;
             let until_number =
                 state.rework.as_ref().map_or(0, |rework| rework.until_number).max(state.phase.reached_number(process));

@@ -14,8 +14,16 @@ use actix_web::{HttpRequest, error, web};
 use crate::error::ApiError;
 use crate::session::require_session;
 
+const AUTH_BODY_BYTES: usize = 16 * 1024;
+const DEFAULT_BODY_BYTES: usize = 1024 * 1024;
+const COMMAND_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+fn json_config(limit: usize) -> web::JsonConfig {
+    web::JsonConfig::default().limit(limit).error_handler(json_error)
+}
+
 pub fn configure(cfg: &mut web::ServiceConfig) {
-    cfg.app_data(web::JsonConfig::default().limit(16 * 1024 * 1024).error_handler(json_error))
+    cfg.app_data(json_config(DEFAULT_BODY_BYTES))
         .app_data(web::QueryConfig::default().error_handler(query_error))
         .app_data(web::PathConfig::default().error_handler(path_error))
         .route("/health", web::get().to(health::health))
@@ -23,6 +31,7 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
             web::scope("/api/v1")
                 .service(
                     web::scope("/auth")
+                        .app_data(json_config(AUTH_BODY_BYTES))
                         .route("/status", web::get().to(auth::status))
                         .route("/setup", web::post().to(auth::setup))
                         .route("/login", web::post().to(auth::login))
@@ -59,7 +68,11 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
                         .route("/workflows", web::post().to(workflows::start))
                         .route("/workflows/{workflow_id}", web::get().to(workflows::get))
                         .route("/workflows/{workflow_id}/files/{digest}", web::get().to(workflows::get_file))
-                        .route("/workflows/{workflow_id}/commands", web::post().to(workflows::execute))
+                        .service(
+                            web::resource("/workflows/{workflow_id}/commands")
+                                .app_data(json_config(COMMAND_BODY_BYTES))
+                                .route(web::post().to(workflows::execute)),
+                        )
                         .route("/workflows/{workflow_id}/assignments", web::get().to(workflows::get_assignments))
                         .route("/workflows/{workflow_id}/assignments", web::put().to(workflows::replace_assignments))
                         .route("/workflows/{workflow_id}/preferences", web::get().to(workflows::get_preferences))

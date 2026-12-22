@@ -39,6 +39,7 @@ import {
   HOME,
   PROJECT_DESCRIPTION_MAX,
   PROJECT_NAME_MAX,
+  WORKFLOW_NAME_MAX,
   projectFormIssues,
   type RequestErrorKind,
 } from '@process-flow/application';
@@ -538,6 +539,7 @@ function ProjectDetail({
           <Field label={t.workflowName} hint={t.workflowNameHint}>
             <Input
               value={workflowName}
+              maxLength={WORKFLOW_NAME_MAX}
               placeholder={t.workflowNamePlaceholder}
               onChange={(_, data) => setWorkflowName(data.value)}
             />

@@ -60,3 +60,12 @@ pub(crate) async fn find_file_sizes(
     .map(|(digest, size)| Ok((digest, stored_integer(size, "file size")?)))
     .collect()
 }
+
+pub(crate) async fn sum_file_sizes(pool: &SqlitePool, workflow_id: &WorkflowId) -> RepoResult<u64> {
+    let total = sqlx::query_scalar::<_, i64>("SELECT COALESCE(SUM(size), 0) FROM workflow_files WHERE workflow_id = ?")
+        .bind(workflow_id.as_str())
+        .fetch_one(pool)
+        .await
+        .map_err(backend)?;
+    stored_integer(total, "stored file bytes")
+}

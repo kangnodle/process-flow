@@ -1,3 +1,4 @@
+mod client;
 mod dto;
 mod error;
 mod routes;

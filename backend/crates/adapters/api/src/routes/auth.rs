@@ -2,6 +2,7 @@ use actix_web::web::{Data, Json};
 use actix_web::{HttpRequest, HttpResponse};
 use process_flow_application::ApplicationError;
 
+use crate::client::client_address;
 use crate::dto::{AuthStatusDto, ChangePasswordRequest, LoginRequest, SetupRequest, UserDto};
 use crate::error::ApiError;
 use crate::session::{authenticate, expired_cookie, session_cookie, session_token};
@@ -23,9 +24,14 @@ pub async fn setup(state: Data<ApiState>, body: Json<SetupRequest>) -> Result<Ht
     Ok(HttpResponse::Created().cookie(session_cookie(&state, &grant.token)).json(UserDto::from(&grant.user)))
 }
 
-pub async fn login(state: Data<ApiState>, body: Json<LoginRequest>) -> Result<HttpResponse, ApiError> {
+pub async fn login(
+    state: Data<ApiState>,
+    request: HttpRequest,
+    body: Json<LoginRequest>,
+) -> Result<HttpResponse, ApiError> {
     let body = body.into_inner();
-    let grant = state.auth.login(&body.email, &body.password).await?;
+    let client = client_address(&request, &state.trusted_proxies);
+    let grant = state.auth.login(&body.email, &body.password, client).await?;
     Ok(HttpResponse::Ok().cookie(session_cookie(&state, &grant.token)).json(UserDto::from(&grant.user)))
 }
 

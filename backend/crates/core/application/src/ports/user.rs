@@ -15,7 +15,7 @@ pub trait UserRepository: Send + Sync {
         }
         Ok(found)
     }
-    async fn has_admin(&self) -> RepoResult<bool>;
+    async fn setup_completed(&self) -> RepoResult<bool>;
     async fn save_first_admin(&self, user: &User, password_hash: &str, now_ms: i64) -> RepoResult<bool>;
     async fn list(&self, include_inactive: bool) -> RepoResult<Vec<User>>;
     async fn update(&self, user: &User, expected_version: u64, updated_at_ms: i64) -> RepoResult<()>;

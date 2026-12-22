@@ -461,14 +461,14 @@ async fn setup_promotes_a_user_created_before_authentication() {
     let legacy = User::create("legacy".into(), "kim@example.com", "김개발").expect("user input is valid");
     services.store.insert(&legacy, 1).await.expect("store insertion completes");
     assert!(services.auth.setup_required().await.expect("setup status loads"));
-    let no_password = services.auth.login("kim@example.com", "password1").await;
+    let no_password = services.auth.login("kim@example.com", "password1", None).await;
     assert!(matches!(no_password, Err(ApplicationError::InvalidCredentials)), "{no_password:?}");
 
     let grant =
         services.auth.setup("KIM@example.com", "김관리", "password1").await.expect("first administrator is set up");
     assert_eq!((grant.user.id.as_str(), grant.user.name.as_str(), grant.user.is_admin), ("legacy", "김관리", true));
     assert_eq!(services.users.list(true).await.expect("users load").len(), 1);
-    services.auth.login("kim@example.com", "password1").await.expect("login succeeds");
+    services.auth.login("kim@example.com", "password1", None).await.expect("login succeeds");
 }
 
 #[tokio::test]
@@ -480,10 +480,10 @@ async fn login_sessions_expire_slide_and_end() {
     let ttl = services.auth.session_ttl_ms();
 
     for (email, password) in [("root@example.com", "wrong-password"), ("nobody@example.com", "password1"), ("x", "y")] {
-        let failed = services.auth.login(email, password).await;
+        let failed = services.auth.login(email, password, None).await;
         assert!(matches!(failed, Err(ApplicationError::InvalidCredentials)), "{email}: {failed:?}");
     }
-    let grant = services.auth.login("ROOT@example.com", "password1").await.expect("login succeeds");
+    let grant = services.auth.login("ROOT@example.com", "password1", None).await.expect("login succeeds");
     assert_ne!(grant.token, admin.token);
     assert!(
         services.store.sessions.lock().expect("memory sessions lock").iter().all(|s| s.token_digest != grant.token)
@@ -499,7 +499,7 @@ async fn login_sessions_expire_slide_and_end() {
     let expired = services.auth.authenticate(&grant.token).await;
     assert!(matches!(expired, Err(ApplicationError::Unauthenticated)), "{expired:?}");
 
-    let fresh = services.auth.login("root@example.com", "password1").await.expect("login succeeds");
+    let fresh = services.auth.login("root@example.com", "password1", None).await.expect("login succeeds");
     assert_eq!(services.store.sessions.lock().expect("memory sessions lock").len(), 1);
     services.auth.logout(&fresh.token).await.expect("logout succeeds");
     services.auth.logout(&fresh.token).await.expect("logout succeeds");
@@ -511,16 +511,16 @@ async fn repeated_login_failures_are_throttled_for_a_while() {
     let services = in_memory_services();
     services.auth.setup("root@example.com", "관리자", "password1").await.expect("first administrator is set up");
     for _ in 0..10 {
-        let failed = services.auth.login("root@example.com", "wrong-password").await;
+        let failed = services.auth.login("root@example.com", "wrong-password", None).await;
         assert!(matches!(failed, Err(ApplicationError::InvalidCredentials)), "{failed:?}");
     }
-    let blocked = services.auth.login("root@example.com", "password1").await;
+    let blocked = services.auth.login("root@example.com", "password1", None).await;
     assert!(matches!(blocked, Err(ApplicationError::TooManyAttempts)), "{blocked:?}");
-    let other = services.auth.login("other@example.com", "password1").await;
+    let other = services.auth.login("other@example.com", "password1", None).await;
     assert!(matches!(other, Err(ApplicationError::InvalidCredentials)), "{other:?}");
 
     services.clock.advance(15 * 60 * 1000);
-    services.auth.login("root@example.com", "password1").await.expect("login succeeds");
+    services.auth.login("root@example.com", "password1", None).await.expect("login succeeds");
 }
 
 #[tokio::test]
@@ -534,7 +534,7 @@ async fn only_admins_manage_users_and_the_last_admin_stays() {
     let weak = services.users.create(&admin, "kim@example.com", "김개발", "short").await;
     assert!(matches!(weak, Err(ApplicationError::Invalid(_))), "{weak:?}");
     let kim = services.users.create(&admin, "kim@example.com", "김개발", "password1").await.expect("user is created");
-    let kim_session = services.auth.login("kim@example.com", "password1").await.expect("login succeeds");
+    let kim_session = services.auth.login("kim@example.com", "password1", None).await.expect("login succeeds");
     let member = kim_session.user.actor();
     assert!(!member.is_admin);
 
@@ -563,8 +563,56 @@ async fn only_admins_manage_users_and_the_last_admin_stays() {
     let kim_admin = services.auth.authenticate(&kim_session.token).await.expect("session authenticates").actor();
     services.users.deactivate(&kim_admin, &root.user.id).await.expect("user is deactivated");
     assert!(matches!(services.auth.authenticate(&root.token).await, Err(ApplicationError::Unauthenticated)));
-    let inactive = services.auth.login("root@example.com", "password1").await;
+    let inactive = services.auth.login("root@example.com", "password1", None).await;
     assert!(matches!(inactive, Err(ApplicationError::InvalidCredentials)), "{inactive:?}");
+}
+
+#[tokio::test]
+async fn a_blocked_client_does_not_lock_the_account_for_other_clients() {
+    let services = in_memory_services();
+    services.auth.setup("root@example.com", "관리자", "password1").await.expect("first administrator is set up");
+    let client = |last: u8| Some(std::net::IpAddr::from([203, 0, 113, last]));
+    for _ in 0..10 {
+        let failed = services.auth.login("root@example.com", "wrong-password", client(1)).await;
+        assert!(matches!(failed, Err(ApplicationError::InvalidCredentials)), "{failed:?}");
+    }
+    let blocked = services.auth.login("root@example.com", "password1", client(1)).await;
+    assert!(matches!(blocked, Err(ApplicationError::TooManyAttempts)), "{blocked:?}");
+    services.auth.login("root@example.com", "password1", client(2)).await.expect("login succeeds");
+}
+
+#[tokio::test]
+async fn guesses_spread_over_many_clients_reach_the_account_limit() {
+    let services = in_memory_services();
+    services.auth.setup("root@example.com", "관리자", "password1").await.expect("first administrator is set up");
+    let client = |last: u8| Some(std::net::IpAddr::from([203, 0, 113, last]));
+    services.auth.login("root@example.com", "password1", client(0)).await.expect("login succeeds");
+    for attempt in 0..100 {
+        let failed = services.auth.login("root@example.com", "wrong-password", client(attempt)).await;
+        assert!(matches!(failed, Err(ApplicationError::InvalidCredentials)), "{failed:?}");
+    }
+    let blocked = services.auth.login("root@example.com", "password1", client(200)).await;
+    assert!(matches!(blocked, Err(ApplicationError::TooManyAttempts)), "{blocked:?}");
+
+    services.clock.advance(15 * 60 * 1000);
+    services.auth.login("root@example.com", "password1", client(200)).await.expect("login succeeds");
+}
+
+#[tokio::test]
+async fn repeated_password_change_failures_are_throttled_for_a_while() {
+    let services = in_memory_services();
+    let root =
+        services.auth.setup("root@example.com", "관리자", "password1").await.expect("first administrator is set up");
+    let actor = root.user.actor();
+    for _ in 0..10 {
+        let wrong = services.auth.change_password(&actor, &root.token, "wrong-password", "password2").await;
+        assert!(matches!(wrong, Err(ApplicationError::Invalid(_))), "{wrong:?}");
+    }
+    let blocked = services.auth.change_password(&actor, &root.token, "password1", "password2").await;
+    assert!(matches!(blocked, Err(ApplicationError::TooManyAttempts)), "{blocked:?}");
+
+    services.clock.advance(15 * 60 * 1000);
+    services.auth.change_password(&actor, &root.token, "password1", "password2").await.expect("password is changed");
 }
 
 #[tokio::test]
@@ -574,8 +622,8 @@ async fn passwords_are_changed_by_the_user_or_set_by_an_admin() {
         services.auth.setup("root@example.com", "관리자", "password1").await.expect("first administrator is set up");
     let admin = root.user.actor();
     let kim = services.users.create(&admin, "kim@example.com", "김개발", "password1").await.expect("user is created");
-    let first = services.auth.login("kim@example.com", "password1").await.expect("login succeeds");
-    let second = services.auth.login("kim@example.com", "password1").await.expect("login succeeds");
+    let first = services.auth.login("kim@example.com", "password1", None).await.expect("login succeeds");
+    let second = services.auth.login("kim@example.com", "password1", None).await.expect("login succeeds");
     let actor = first.user.actor();
 
     let wrong = services.auth.change_password(&actor, &first.token, "wrong-password", "password2").await;
@@ -587,14 +635,14 @@ async fn passwords_are_changed_by_the_user_or_set_by_an_admin() {
     services.auth.authenticate(&first.token).await.expect("session authenticates");
     assert!(matches!(services.auth.authenticate(&second.token).await, Err(ApplicationError::Unauthenticated)));
     assert!(matches!(
-        services.auth.login("kim@example.com", "password1").await,
+        services.auth.login("kim@example.com", "password1", None).await,
         Err(ApplicationError::InvalidCredentials)
     ));
-    services.auth.login("kim@example.com", "password2").await.expect("login succeeds");
+    services.auth.login("kim@example.com", "password2", None).await.expect("login succeeds");
 
     services.users.set_password(&admin, &kim.id, "password3").await.expect("password is reset");
     assert!(matches!(services.auth.authenticate(&first.token).await, Err(ApplicationError::Unauthenticated)));
-    services.auth.login("kim@example.com", "password3").await.expect("login succeeds");
+    services.auth.login("kim@example.com", "password3", None).await.expect("login succeeds");
     let missing = services.users.set_password(&admin, &"nope".into(), "password3").await;
     assert!(matches!(missing, Err(ApplicationError::NotFound { .. })), "{missing:?}");
 }
@@ -1050,4 +1098,50 @@ async fn my_work_gathers_assigned_and_open_items_across_my_projects() {
     assert!(services.work.mine(&other).await.expect("assigned work loads").is_empty());
     services.projects.archive(owner, project).await.expect("project archive state changes");
     assert!(services.work.mine(editor).await.expect("assigned work loads").is_empty());
+}
+
+#[tokio::test]
+async fn replaced_files_count_toward_the_workflow_storage_limit() {
+    use process_flow_application::contexts::workflow::{CommandValidation, ValidatedCommand};
+    use process_flow_application::ports::EvidenceFile;
+    use process_flow_domain::workflow::{Evidence, FileEvidence};
+
+    const FILE_BYTES: u64 = 2 * 1024 * 1024;
+    let services = services().await;
+    let (workflow, _) = start(&services, None).await;
+    let actor = process_flow_domain::user::Actor { user_id: "admin".into(), is_admin: true };
+    let upload = |index: u64| {
+        let digest = format!("{index:064x}");
+        let evidence = Evidence::File(FileEvidence {
+            id: "file".into(),
+            title: "Proof".into(),
+            description: String::new(),
+            file_name: "proof.bin".into(),
+            media_type: None,
+            size: FILE_BYTES,
+            digest: digest.clone(),
+        });
+        let command = Command::UpdateRecord {
+            task_id: "goals".into(),
+            link: None,
+            note: None,
+            document: None,
+            evidence: Some(vec![evidence]),
+        };
+        let file = EvidenceFile { digest, size: FILE_BYTES, base64: String::new() };
+        ValidatedCommand { command, validation: CommandValidation::Valid, files: vec![file] }
+    };
+    for index in 0..32 {
+        services.workflows.execute_validated(&actor, &workflow.id, upload(index), None).await.expect("file is saved");
+    }
+    let rejected = services.workflows.execute_validated(&actor, &workflow.id, upload(32), None).await;
+    assert!(
+        matches!(rejected, Err(ApplicationError::Rule(process_flow_domain::RuleViolation::InvalidRecord(_)))),
+        "{rejected:?}"
+    );
+    services
+        .workflows
+        .execute_validated(&actor, &workflow.id, upload(0), None)
+        .await
+        .expect("an already stored file is reused");
 }

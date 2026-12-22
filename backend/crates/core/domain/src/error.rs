@@ -15,6 +15,7 @@ pub enum DomainError {
     InvalidUser(String),
     InvalidPassword(String),
     InvalidAssignment(String),
+    InvalidWorkflow(String),
     LastOwner,
     LastAdmin,
 }
@@ -33,6 +34,7 @@ impl fmt::Display for DomainError {
             Self::InvalidUser(reason) => write!(f, "사용자가 올바르지 않습니다: {reason}"),
             Self::InvalidPassword(reason) => write!(f, "비밀번호가 올바르지 않습니다: {reason}"),
             Self::InvalidAssignment(reason) => write!(f, "담당 배정이 올바르지 않습니다: {reason}"),
+            Self::InvalidWorkflow(reason) => write!(f, "워크플로 입력이 올바르지 않습니다: {reason}"),
             Self::LastOwner => f.write_str("프로젝트의 마지막 소유자는 빼거나 역할을 낮출 수 없습니다"),
             Self::LastAdmin => f.write_str("마지막 관리자는 비활성화하거나 관리자 권한을 뺄 수 없습니다"),
         }

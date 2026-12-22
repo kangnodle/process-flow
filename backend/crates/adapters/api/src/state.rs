@@ -1,3 +1,5 @@
+use std::net::IpAddr;
+
 use process_flow_runtime::{
     AssignmentService, AuthService, MembershipService, ProcessService, ProjectService, SearchService, UserService,
     WorkService, WorkflowService,
@@ -12,6 +14,7 @@ pub struct CookieSettings {
 pub struct ApiState {
     pub auth: AuthService,
     pub cookies: CookieSettings,
+    pub trusted_proxies: Vec<IpAddr>,
     pub processes: ProcessService,
     pub projects: ProjectService,
     pub users: UserService,

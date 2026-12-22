@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use process_flow_domain::UserId;
 use process_flow_domain::user::{Actor, User, UserPatch, validate_password};
+use process_flow_domain::{DomainError, UserId};
 
 use process_flow_application::contexts::user::UserUpdateContext;
 use process_flow_application::error::{AppResult, ApplicationError, RepositoryError, require_admin};
@@ -39,6 +39,7 @@ impl std::fmt::Debug for UserService {
 fn write_error(email: &str, error: RepositoryError) -> ApplicationError {
     match error {
         RepositoryError::AlreadyExists(_) => ApplicationError::Conflict(format!("이미 쓰는 이메일입니다: {email}")),
+        RepositoryError::LastAdmin => DomainError::LastAdmin.into(),
         RepositoryError::VersionConflict { expected } => ApplicationError::VersionConflict { expected },
         other => other.into(),
     }
@@ -84,9 +85,6 @@ impl UserService {
         let Some(plan) = (UserUpdateContext { user: &user }).plan(patch, expected_version)? else {
             return Ok(user);
         };
-        if plan.check_administrators {
-            plan.validate_administrators(&self.deps.users.list(true).await?)?;
-        }
         let updated = plan.user;
         self.deps
             .users

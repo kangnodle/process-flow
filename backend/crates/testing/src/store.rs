@@ -13,7 +13,7 @@ use process_flow_domain::assignment::Assignments;
 use process_flow_domain::membership::{Membership, Role};
 use process_flow_domain::process::Process;
 use process_flow_domain::project::Project;
-use process_flow_domain::user::User;
+use process_flow_domain::user::{User, ensure_admin_remains};
 use process_flow_domain::workflow::Workflow;
 use process_flow_domain::{ProcessId, ProjectId, TaskId, UserId, WorkflowId};
 
@@ -151,7 +151,7 @@ impl UserRepository for InMemoryStore {
         Ok(self.users.lock().expect("memory users lock").iter().find(|u| u.email == email).cloned())
     }
 
-    async fn has_admin(&self) -> RepoResult<bool> {
+    async fn setup_completed(&self) -> RepoResult<bool> {
         Ok(self.users.lock().expect("memory users lock").iter().any(|u| u.active && u.is_admin))
     }
 
@@ -187,8 +187,10 @@ impl UserRepository for InMemoryStore {
         if users.iter().any(|u| u.id != user.id && u.email == user.email) {
             return Err(RepositoryError::AlreadyExists(user.email.clone()));
         }
+        let administrator_remains = ensure_admin_remains(&users, user);
         match users.iter_mut().find(|u| u.id == user.id) {
             Some(stored) if stored.version == expected_version => {
+                administrator_remains.map_err(|_| RepositoryError::LastAdmin)?;
                 *stored = user.clone();
                 Ok(())
             }
@@ -316,6 +318,11 @@ impl WorkflowRepository for InMemoryStore {
             .filter_map(|digest| files.get(&(id.clone(), (*digest).to_owned())))
             .map(|file| (file.digest.clone(), file.size))
             .collect())
+    }
+
+    async fn stored_file_bytes(&self, id: &WorkflowId) -> RepoResult<u64> {
+        let files = self.files.lock().expect("memory files lock");
+        Ok(files.iter().filter(|((workflow_id, _), _)| workflow_id == id).map(|(_, file)| file.size).sum())
     }
 
     async fn list(&self, project_id: Option<&ProjectId>) -> RepoResult<Vec<Workflow>> {

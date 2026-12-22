@@ -15,6 +15,7 @@ import {
   makeStyles,
   tokens,
 } from '@fluentui/react-components';
+import { REWORK_REASON_MAX } from '@process-flow/application';
 import type { ReworkPreview } from '@process-flow/domain';
 import { useState } from 'react';
 import { useI18n } from '../i18n/useI18n';
@@ -70,6 +71,7 @@ export function ReworkDialog({ preview, onConfirm }: ReworkDialogProps) {
                 <Textarea
                   rows={3}
                   value={reason}
+                  maxLength={REWORK_REASON_MAX}
                   placeholder={t.reworkReasonPlaceholder}
                   onChange={(_, data) => setReason(data.value)}
                 />

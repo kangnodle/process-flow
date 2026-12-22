@@ -46,7 +46,7 @@ fn user(id: &str) -> User {
 }
 
 fn workflow(id: &str) -> Workflow {
-    Workflow::start(id.into(), "project".into(), "process".into(), "Workflow".into())
+    Workflow::start(id.into(), "project".into(), "process".into(), "Workflow").expect("workflow input is valid")
 }
 
 async fn seed(pool: &SqlitePool) {
@@ -189,7 +189,7 @@ async fn bootstrap_can_be_won_once_and_failed_credentials_roll_back() {
     .await
     .expect("SQL statement executes");
     assert!(users.save_first_admin(&first, "first-hash", 0).await.is_err());
-    assert!(!users.has_admin().await.expect("administrator lookup completes"));
+    assert!(!users.setup_completed().await.expect("administrator lookup completes"));
     assert!(UserRepository::find(&users, &first.id).await.expect("user lookup completes").is_none());
     sqlx::query("DROP TRIGGER reject_credentials").execute(&pool).await.expect("SQL statement executes");
 
@@ -700,6 +700,57 @@ async fn failed_project_deletion_preserves_the_source_and_pending_upsert() {
     assert_eq!(search.pending(0, 1).await.expect("pending search jobs load"), [pending]);
 }
 
+fn admin(id: &str) -> User {
+    User { is_admin: true, ..user(id) }
+}
+
+#[tokio::test]
+async fn administrators_demoting_each_other_leave_one_active_administrator() {
+    let db = Database::new();
+    let pool = db.open().await;
+    let users = SqliteUserStore::new(pool);
+    let (first, second) = (admin("first"), admin("second"));
+    users.insert(&first, 0).await.expect("user is inserted");
+    users.insert(&second, 0).await.expect("user is inserted");
+
+    let demoted = User { is_admin: false, version: 1, ..first };
+    let deactivated = User { active: false, version: 1, ..second };
+    let (demotion, deactivation) = tokio::join!(users.update(&demoted, 0, 1), users.update(&deactivated, 0, 1));
+
+    assert!(
+        matches!(
+            (&demotion, &deactivation),
+            (Ok(()), Err(RepositoryError::LastAdmin)) | (Err(RepositoryError::LastAdmin), Ok(()))
+        ),
+        "{demotion:?} {deactivation:?}"
+    );
+    let remaining = users.list(false).await.expect("users load").into_iter().filter(|user| user.is_admin).count();
+    assert_eq!(remaining, 1);
+}
+
+#[tokio::test]
+async fn stale_update_of_the_last_administrator_reports_the_version_conflict() {
+    let db = Database::new();
+    let users = SqliteUserStore::new(db.open().await);
+    let last = admin("last");
+    users.insert(&last, 0).await.expect("user is inserted");
+    let demoted = User { is_admin: false, version: 6, ..last };
+    assert!(matches!(users.update(&demoted, 5, 1).await, Err(RepositoryError::VersionConflict { expected: 5 })));
+}
+
+#[tokio::test]
+async fn completed_setup_stays_closed_without_an_active_administrator() {
+    let db = Database::new();
+    let pool = db.open().await;
+    let users = SqliteUserStore::new(pool.clone());
+    assert!(users.save_first_admin(&admin("first"), "hash", 0).await.expect("first administrator bootstrap completes"));
+    sqlx::query("UPDATE users SET active = 0").execute(&pool).await.expect("SQL statement executes");
+
+    assert!(users.setup_completed().await.expect("setup lookup completes"));
+    assert!(!users.save_first_admin(&admin("second"), "hash", 1).await.expect("bootstrap is refused"));
+    assert!(UserRepository::find(&users, &"second".into()).await.expect("user lookup completes").is_none());
+}
+
 #[tokio::test]
 async fn bootstrap_can_promote_an_existing_user_without_replacing_its_sessions() {
     let db = Database::new();
@@ -790,6 +841,8 @@ async fn files_are_stored_once_kept_after_removal_and_deleted_with_the_project()
         sqlx::query_scalar::<_, String>(stored).fetch_all(&pool).await.expect("stored rows are readable"),
         ["a", "b"]
     );
+    assert_eq!(workflows.stored_file_bytes(&current.id).await.expect("stored file bytes load"), 6);
+    assert_eq!(workflows.stored_file_bytes(&"other".into()).await.expect("stored file bytes load"), 0);
     let snapshots = sqlx::query_as::<_, (i64, String)>(
         "SELECT e.version, f.digest FROM workflow_events e, json_each(e.payload, '$.evidence') item
          JOIN workflow_files f ON f.workflow_id = e.workflow_id AND f.digest = item.value ->> '$.digest'

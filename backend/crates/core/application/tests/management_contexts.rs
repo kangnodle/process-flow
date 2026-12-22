@@ -38,7 +38,7 @@ fn membership_demotion_explicitly_releases_execution_assignments() {
 }
 
 #[test]
-fn stale_user_version_precedes_validation_and_unchanged_user_skips_guard() {
+fn stale_user_version_precedes_validation_and_unchanged_user_needs_no_plan() {
     let user = user();
     let context = UserUpdateContext { user: &user };
     let invalid = UserPatch { name: Some(String::new()), ..Default::default() };
@@ -48,7 +48,5 @@ fn stale_user_version_precedes_validation_and_unchanged_user_skips_guard() {
         .plan(&UserPatch { active: Some(false), ..Default::default() }, None)
         .expect("user change is allowed")
         .expect("deactivation produces a plan");
-    assert!(plan.check_administrators);
     assert!(plan.end_sessions);
-    assert!(plan.validate_administrators(&[user]).is_err());
 }

@@ -60,7 +60,8 @@ mod tests {
     #[test]
     fn stale_version_takes_precedence_over_command_validation() {
         let process = standard_process();
-        let workflow = Workflow::start("workflow".into(), "project".into(), process.id().clone(), "Test".into());
+        let workflow = Workflow::start("workflow".into(), "project".into(), process.id().clone(), "Test")
+            .expect("workflow input is valid");
         let result = plan_command(
             &workflow,
             &process,
